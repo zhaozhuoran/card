@@ -30,6 +30,9 @@ test("production bindings require runtime secrets and match provider and queues"
     assert.ok(config.secrets.required.includes(secret));
     assert.ok(!(secret in config.vars));
   }
+  assert.equal(config.vars.VERIFY_CRON, "0 19 * * SUN");
+  assert.ok(config.triggers.crons.includes(config.vars.VERIFY_CRON));
+  assert.ok(config.triggers.crons.includes(config.vars.BACKUP_CRON));
   assert.equal(config.queues.consumers.length, 2);
   for (const consumer of config.queues.consumers) {
     assert.equal(consumer.max_retries, 5);

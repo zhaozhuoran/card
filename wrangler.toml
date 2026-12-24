@@ -18,7 +18,7 @@ invocation_logs = false
 enabled = false
 
 [triggers]
-crons = ["*/5 * * * *", "0 18 * * *", "0 19 * * 0"]
+crons = ["*/5 * * * *", "0 18 * * *", "0 19 * * SUN"]
 
 [vars]
 MICROSOFT_REDIRECT_URI = "https://card.example.com/oauth/onedrive/callback"
@@ -30,7 +30,7 @@ EMBEDDING_MAX_BYTES = "8000"
 INDEX_VERSION = "v1"
 FILE_HOSTS = ""
 BACKUP_CRON = "0 18 * * *"
-VERIFY_CRON = "0 19 * * 0"
+VERIFY_CRON = "0 19 * * SUN"
 
 # Keep owner and application IDs out of source control as well.
 [secrets]
