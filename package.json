@@ -3,19 +3,24 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && node scripts/contract.ts --check",
     "test": "node --test test/*.test.ts",
-    "build": "esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js",
-    "format": "prettier --write src test"
+    "build": "vite build --mode development",
+    "format": "prettier --write src test scripts chatgpt-site/*.ts chatgpt-site/*.mjs cloudflare.config.ts vite.config.ts",
+    "build:production": "vite build --mode production",
+    "build:site": "cd chatgpt-site && node build.mjs",
+    "lint": "prettier --check src test scripts chatgpt-site/*.ts chatgpt-site/*.mjs cloudflare.config.ts vite.config.ts"
   },
   "devDependencies": {
     "@cloudflare/config": "^1.1.1",
+    "@cloudflare/vite-plugin": "^2.0.3",
     "@cloudflare/workers-types": "^5.20261211.1",
     "cf": "^1.1.0",
     "esbuild": "^0.28.2",
     "miniflare": "^5.20261210.0",
     "prettier": "^3.10.3",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vite": "^8.4.3"
   },
   "dependencies": {
     "zod": "^4.6.7"
