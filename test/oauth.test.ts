@@ -62,3 +62,100 @@ test("PKCE, pending isolation, replay, account binding, refresh lease and discon
   await c.env.DB.prepare("UPDATE oauth_sessions SET expires_at='2000'").run();
   await assert.rejects(callback(c, p), /INVALID_STATE/);
 });
+import {
+  start,
+  stage,
+  archive,
+  attachment,
+  cleanup,
+  verify,
+} from "../src/attachments.ts";
+import { create, change, read } from "../src/cards.ts";
+import { schemas } from "../src/schema.ts";
+test("R2 is immutable through conflicts, authorization loss, Graph failures and dedup", async (t) => {
+  const c = await local(t);
+  c.env.ONEDRIVE_ROOT_PATH = "/示例/Card";
+  const data = new TextEncoder().encode("evidence").buffer;
+  const file = {
+    filename: "proof.txt",
+    mime_type: "text/plain",
+    size_bytes: 8,
+  };
+  await assert.rejects(start(c, { ...file, filename: "../proof.txt" }));
+  const a = await start(c, file),
+    b = await start(c, { ...file, filename: "other.txt" });
+  await Promise.all([stage(c, a.id, data), stage(c, b.id, data)]);
+  const rows = await Promise.all([attachment(c, a.id), attachment(c, b.id)]);
+  const canonical = rows.find((r) => !r.canonical_id),
+    alias = rows.find((r) => r.canonical_id);
+  assert.equal(alias.canonical_id, canonical.id);
+  await assert.rejects(stage(c, a.id, new ArrayBuffer(8)));
+  await assert.rejects(archive(c, canonical.id), /AUTH_REQUIRED/);
+  await cleanup(c, canonical.id);
+  const exists = () => c.env.STAGING.head(canonical.r2_key);
+  assert.ok(await exists());
+  await authorize(t, c);
+  await confirm(c);
+  await access(c);
+  let corrupted = true,
+    uploaded = false;
+  const item = {
+    id: "item",
+    size: 8,
+    name: "moved.txt",
+    parentReference: { path: "/drive/root:/moved" },
+  };
+  globalThis.fetch.mock.mockImplementation(async (url, init) => {
+    if (init.method === "PUT") {
+      assert.ok(!init.headers.Authorization);
+      uploaded = true;
+      return Response.json(item);
+    }
+    if (url.endsWith("/content"))
+      return new Response(corrupted ? "modified" : data);
+    if (url.endsWith("createUploadSession"))
+      return Response.json({ uploadUrl: "https://a.1drv.com/upload" });
+    if (url.includes("proof.txt") || url.endsWith("/items/item"))
+      return uploaded
+        ? Response.json(item)
+        : new Response(null, { status: 404 });
+    return Response.json({ id: "folder", name: "folder", folder: {} });
+  });
+  await assert.rejects(archive(c, canonical.id), /MODIFIED/);
+  assert.ok(await exists());
+  corrupted = false;
+  await archive(c, canonical.id);
+  await archive(c, canonical.id);
+  await archive(c, alias.id);
+  assert.equal(await exists(), null);
+  assert.equal((await attachment(c, a.id)).onedrive_path, "/moved/moved.txt");
+  corrupted = true;
+  await assert.rejects(verify(c, a.id), /MODIFIED/);
+  assert.equal((await attachment(c, b.id)).integrity_status, "modified");
+  const input = schemas.create_card.parse({
+    subject: "bio",
+    attachments: [{ attachment_id: a.id }],
+  });
+  const card = await create(c, input),
+    other = await create(c, input);
+  const get = async (key) =>
+    (await read(c, [key], false, "get"))[0].attachments;
+  const link = (await get(card.id))[0];
+  await change(c, "delete_attachment", { id: link.id });
+  await change(c, "delete_card", { id: card.id });
+  await change(c, "restore_card", { id: card.id });
+  assert.equal((await get(card.id)).length, 0);
+  assert.equal((await get(other.id)).length, 1);
+  await change(c, "restore_attachment", { id: link.id });
+  assert.equal((await get(card.id)).length, 1);
+  for (const table of [
+    "attachments",
+    "card_attachments",
+    "onedrive_connections",
+    "oauth_sessions",
+  ])
+    await assert.rejects(
+      c.env.DB.prepare("delete from " + table).run(),
+      /FORBIDDEN/,
+    );
+});
