@@ -56,6 +56,10 @@ test("REST and MCP authenticate separately, enforce ownership and preserve batch
   const batch = { cards: [{ subject: "English" }, { subject: "unknown" }] };
   const result = await call("cards/batch", batch);
   assert.equal(result.data.items[1].error, "INVALID_SUBJECT");
+  assert.equal(
+    (await call("cards/batch", { cards: [{ subject: "math" }] })).error.code,
+    "IDEMPOTENCY_CONFLICT",
+  );
   const key = result.data.items[0].result.id;
   assert.equal((await call("cards/batch", batch)).data.items[0].result.id, key);
   assert.equal(

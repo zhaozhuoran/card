@@ -183,6 +183,14 @@ export async function maintenance(c: Context, cron: string, timestamp: number) {
     "UPDATE oauth_sessions SET status='expired',encrypted_pkce_verifier=NULL,encrypted_pending_tokens=NULL WHERE expires_at<=? AND status NOT IN ('expired','confirmed')",
     now(),
   ).run();
+  // A confirmation can race the final write of a previously blocked job.
+  await sql(
+    c,
+    `UPDATE jobs SET status='pending',next_attempt_at=? WHERE status='blocked'
+    AND EXISTS(SELECT 1 FROM onedrive_connections d WHERE d.status='connected'
+    AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.id=jobs.entity_id AND a.onedrive_drive_id!=d.drive_id))`,
+    now(),
+  ).run();
   // Rotate the scan even if a session never uploads.
   const pending = await all<{ id: string; upload_status: string }>(
     sql(

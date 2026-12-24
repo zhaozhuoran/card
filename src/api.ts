@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   all,
   check,
+  commit,
   Fault,
   found,
   replay,
@@ -63,6 +64,8 @@ const operations: {
 } = {
   create_card: save,
   async create_cards(c, x) {
+    // Reserve the whole request before independent child transactions.
+    if (c.key && !(await replay(c))) await commit(c, [], { batch: true });
     const items = [];
     for (const [i, raw] of x.cards.entries()) {
       try {
@@ -106,12 +109,10 @@ const operations: {
       ),
     );
     return {
-      items: rows
-        .slice(0, x.limit)
-        .map(({ snapshot_json, ...r }) => ({
-          ...r,
-          snapshot: JSON.parse(snapshot_json),
-        })),
+      items: rows.slice(0, x.limit).map(({ snapshot_json, ...r }) => ({
+        ...r,
+        snapshot: JSON.parse(snapshot_json),
+      })),
       cursor: rows.length > x.limit ? String(rows[x.limit - 1].revision) : null,
     };
   },
@@ -141,10 +142,27 @@ export async function execute<K extends Tool>(
 ) {
   forbid(raw);
   check(Object.hasOwn(schemas, name), "NOT_FOUND", 404);
-  c.hash = await sha(JSON.stringify([name, raw]));
+  c.hash = await sha(
+    JSON.stringify([name, raw], (_k, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, v[k]]),
+          )
+        : v,
+    ),
+  );
   const input = schemas[name].parse(raw) as Inputs[K];
+  if (name === "onedrive_confirm")
+    check(c.actor === "mcp", "MCP_CONFIRMATION_REQUIRED", 403);
   const previous = await replay(c);
-  if (previous && name === "start_upload") {
+  if (name === "create_cards") return operations[name](c, input);
+  if (previous && name === "start_upload" && "id" in previous) {
+    const row = await attachment(c, String(previous.id));
+    if (row.upload_status !== "pending_upload")
+      return { id: row.id, upload_status: row.upload_status };
+    if (await c.env.STAGING.head(row.r2_key)) return complete(c, row.id);
     const x = input as Inputs["start_upload"];
     if (x.drive_item_id || x.download_url) return start(c, x);
   }

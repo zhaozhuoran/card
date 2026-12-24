@@ -115,7 +115,7 @@ test("R2 is immutable through conflicts, authorization loss, Graph failures and 
       return new Response(corrupted ? "modified" : data);
     if (url.endsWith("createUploadSession"))
       return Response.json({ uploadUrl: "https://a.1drv.com/upload" });
-    if (url.includes("proof.txt") || url.endsWith("/items/item"))
+    if (url.includes(canonical.filename) || url.endsWith("/items/item"))
       return uploaded
         ? Response.json(item)
         : new Response(null, { status: 404 });
@@ -158,4 +158,21 @@ test("R2 is immutable through conflicts, authorization loss, Graph failures and 
       c.env.DB.prepare("delete from " + table).run(),
       /FORBIDDEN/,
     );
+});
+test("multiple pending sessions require selection and revoked refresh grants block archival", async (t) => {
+  const c = await local(t);
+  await authorize(t, c);
+  const second = await connect(c);
+  const params = new URL(second.authorization_url).searchParams;
+  params.set("code", "another");
+  await callback(c, params);
+  await assert.rejects(confirm(c), /SELECT_SESSION/);
+  await confirm(c, second.session_id);
+  globalThis.fetch.mock.mockImplementation(
+    async () => new Response(null, { status: 400 }),
+  );
+  await assert.rejects(access(c), /AUTH_REQUIRED/);
+  assert.equal((await status(c)).connection.status, "reauthorization_required");
+  await disconnect(c);
+  await assert.rejects(confirm(c), /INVALID_STATE/);
 });

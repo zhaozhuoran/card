@@ -226,6 +226,18 @@ export async function status(c: Context) {
     status: sessions[0]?.status ?? connection?.status ?? "disconnected",
     sessions,
     connection,
+    attention: await all(
+      sql(
+        c,
+        "SELECT id,type,entity_id,status,last_error FROM jobs WHERE status IN ('failed','blocked') ORDER BY updated_at DESC LIMIT 25",
+      ),
+    ),
+    integrity: await all(
+      sql(
+        c,
+        "SELECT id,integrity_status FROM attachments WHERE integrity_status IN ('missing','modified') LIMIT 25",
+      ),
+    ),
   };
 }
 const disable = (c: Context) =>

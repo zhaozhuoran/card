@@ -173,7 +173,23 @@ export async function searchCards(c: Context, x: Inputs["search_cards"]) {
       );
     }
   }
-  const ranked = [...scores.values()]
+  // Recheck all sources together after external calls and text queries.
+  const candidates = [...scores.values()];
+  const eligible = new Set<string>();
+  for (let i = 0; i < candidates.length; i += 75) {
+    const block = candidates.slice(i, i + 75);
+    const rows = await all<Hit>(
+      sql(
+        c,
+        `SELECT id,revision FROM cards c WHERE ${where} AND id IN (${block.map(() => "?").join()})`,
+        ...args,
+        ...block.map((h) => h.row.id),
+      ),
+    );
+    for (const r of rows) eligible.add(r.id + ":" + r.revision);
+  }
+  const ranked = candidates
+    .filter((h) => eligible.has(h.row.id + ":" + h.row.revision))
     .filter((r) => x.min_score == null || r.score >= x.min_score)
     .sort((a, b) => b.score - a.score || b.row.id.localeCompare(a.row.id))
     .slice(0, x.top_k);
@@ -184,6 +200,7 @@ export async function searchCards(c: Context, x: Inputs["search_cards"]) {
         page.map((r) => r.row.id),
         x.include_deleted,
         "search",
+        new Map(page.map(({ row }) => [row.id, row.revision])),
       )
     : [];
   const items = page.flatMap(({ row, sources, score }) => {

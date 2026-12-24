@@ -63,3 +63,41 @@ test("D1 revisions, reads, retries and atomic outbox", async (t) => {
   ])
     await assert.rejects(db.prepare("delete from " + table).run(), /FORBIDDEN/);
 });
+import { list } from "../src/cards.ts";
+test("date ranges use Shanghai boundaries and statistics ignore page limits and unknown scores", async (t) => {
+  const c = await local(t);
+  for (const occurred_at of [
+    "2026-12-23T15:59:59Z",
+    "2026-12-23T16:00:00Z",
+    "2026-12-24T15:59:59Z",
+    "2026-12-24T16:00:00Z",
+  ]) {
+    await create(
+      c,
+      schemas.create_card.parse({
+        subject: "Maths",
+        occurred_at,
+        annotate_human: "human",
+        annotate_ai: "inference",
+        answers: [{ answer: "a", answer_source: "teacher" }],
+      }),
+    );
+  }
+  const range = schemas.list_cards.parse({
+    occurred_from: "2026-12-24",
+    occurred_to: "2026-12-24",
+    limit: 1,
+  });
+  const page = await list(c, range);
+  assert.ok(page.cursor);
+  assert.equal((await list(c, { ...range, cursor: page.cursor })).cursor, null);
+  const group = (await stats(c, range)).groups[0];
+  assert.equal(group.cards, 2);
+  assert.equal(group.points, null);
+  assert.equal(group.known, 0);
+  const row = await snapshot(c, page.items[0].id);
+  assert.equal(row.annotate_ai, "inference");
+  assert.equal(row.annotate_human, "human");
+  assert.equal(row.answers[0].answer_source, "teacher");
+  assert.equal(row.read_count, 0);
+});

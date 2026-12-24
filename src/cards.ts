@@ -337,6 +337,7 @@ export async function read(
   ids: string[],
   include: boolean,
   kind: string,
+  revisions?: Map<string, number>,
 ) {
   if (!ids.length) return [];
   const keys = [...new Set(ids)],
@@ -345,13 +346,14 @@ export async function read(
   const steps = keys.map((key) =>
     sql(
       c,
-      `INSERT INTO card_reads SELECT ?,id,?,?,? FROM cards WHERE id=? AND (? OR is_deleted=0) AND NOT EXISTS(SELECT 1 FROM card_reads WHERE card_id=? AND request_id=?)`,
+      `INSERT INTO card_reads SELECT ?,id,?,?,? FROM cards WHERE id=? AND (? OR is_deleted=0) AND revision=coalesce(?,revision) AND NOT EXISTS(SELECT 1 FROM card_reads WHERE card_id=? AND request_id=?)`,
       id(),
       now(),
       kind,
       c.request,
       key,
       +include,
+      revisions?.get(key) ?? null,
       key,
       c.request,
     ),
@@ -367,7 +369,9 @@ export async function read(
   ]);
   const rows = result[keys.length].results as Card[];
   return keys.flatMap((key) => {
-    const row = rows.find((r) => r.id === key);
+    const row = rows.find(
+      (r) => r.id === key && (!revisions || r.revision === revisions.get(key)),
+    );
     return row
       ? [
           {
@@ -427,7 +431,7 @@ export async function stats(c: Context, x: Inputs["get_statistics"]) {
   const query = (s: string) => sql(c, s.replace("@", where), ...args);
   const [groups, parts, errors, keywords] = await c.env.DB.batch([
     query(
-      "SELECT subject,count(*) AS cards,count(score) AS known,sum(score) AS points,sum(CASE WHEN score IS NOT NULL THEN max_score END) AS possible FROM cards c WHERE @ GROUP BY subject",
+      "SELECT subject,count(*) AS cards,count(score) AS known,sum(score) AS points,sum(CASE WHEN max_score IS NOT NULL THEN score END) AS paired_points,sum(CASE WHEN score IS NOT NULL THEN max_score END) AS possible FROM cards c WHERE @ GROUP BY subject",
     ),
     query(
       "SELECT c.id,json_extract(a.value,'$.part') AS part FROM cards c,json_each(c.answers) a WHERE @ AND json_extract(a.value,'$.score')<json_extract(a.value,'$.max_score')",
