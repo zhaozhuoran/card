@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
-const sql = readFileSync("migrations/0001_card.sql", "utf8");
+import { readFileSync, readdirSync } from "node:fs";
+const sql = readdirSync("migrations")
+  .sort()
+  .map((name) => readFileSync("migrations/" + name, "utf8"))
+  .join("\n");
 test("retention, append only history, trigram and query plans", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(sql);
@@ -50,5 +53,27 @@ test("retention, append only history, trigram and query plans", () => {
         .all(),
     ),
     /idx_cards_subject/,
+  );
+});
+test("explicit rowid replacement and in-place evidence edits fail", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(sql);
+  db.exec(
+    "insert into attachments(id,filename,mime_type,size_bytes,r2_key,upload_status,created_at) values('a','a','text/plain',1,'a','pending_upload','x')",
+  );
+  assert.throws(
+    () =>
+      db.exec(
+        "insert or replace into attachments(rowid,id,filename,mime_type,size_bytes,r2_key,upload_status,created_at) values(1,'b','b','text/plain',1,'b','pending_upload','x')",
+      ),
+    /FORBIDDEN/,
+  );
+  assert.throws(
+    () => db.exec("update attachments set filename='different'"),
+    /IMMUTABLE/,
+  );
+  assert.throws(
+    () => db.exec("update attachments set id='different'"),
+    /IMMUTABLE/,
   );
 });
