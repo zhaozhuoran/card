@@ -1,7 +1,7 @@
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
 import { id, type Context } from "../src/core.ts";
-export async function local(t) {
+export async function local(t, overrides = {}) {
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       workers: [
@@ -12,6 +12,7 @@ export async function local(t) {
           d1Databases: ["DB"],
           r2Buckets: ["STAGING"],
           compatibilityDate: "2026-12-08",
+          ...overrides,
         },
       ],
     }),
@@ -28,6 +29,7 @@ export async function local(t) {
   await DB.exec(readFileSync("migrations/0003_retention.sql", "utf8").trim());
   await DB.prepare("insert into owner values(1,'me')").run();
   return {
+    mf,
     owner: "me",
     actor: "mcp",
     request: id(),
