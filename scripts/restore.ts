@@ -1,3 +1,4 @@
+import { migrations } from "../src/migrations.ts";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,8 +22,8 @@ const manifest = z.object({
 });
 export async function restore(dir: string) {
   const db = new DatabaseSync(":memory:");
-  for (const name of ["0001_card", "0002_reconciliation", "0003_retention"])
-    db.exec(readFileSync("migrations/" + name + ".sql", "utf8"));
+  for (const name of migrations)
+    db.exec(readFileSync("migrations/" + name, "utf8"));
   const m = manifest.parse(
     JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")),
   );

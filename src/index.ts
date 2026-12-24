@@ -1,3 +1,5 @@
+import { requireSchema, migrations } from "./migrations.ts";
+import { probeProvider, providerReady } from "./search.ts";
 import { z } from "zod";
 import { bytes, check, id, sql, type Env, type Context } from "./core.ts";
 import { attachment, original, stage } from "./attachments.ts";
@@ -26,6 +28,7 @@ function matches(received: string, expected: string) {
   );
 }
 async function context(env: Env, actor: Context["actor"]) {
+  await requireSchema(env.DB);
   const owner = env.OWNER_ALLOWLIST;
   check(
     owner && !owner.includes(",") && owner.trim() === owner,
@@ -76,6 +79,13 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
       "RATE_LIMIT",
       429,
     );
+    if (path === "/health" && req.method === "GET") {
+      await requireSchema(env.DB);
+      return json({
+        schema: migrations.length,
+        embeddings: await providerReady(env),
+      });
+    }
     if (path === "/oauth/onedrive/callback" && req.method === "GET") {
       await callback(await context(env, "system"), url.searchParams);
       return new Response(
@@ -219,10 +229,9 @@ export default {
     }
   },
   async scheduled(event, env) {
-    await maintenance(
-      await context(env, "system"),
-      event.cron,
-      event.scheduledTime,
-    );
+    const c = await context(env, "system");
+    if (event.cron !== env.BACKUP_CRON && event.cron !== env.VERIFY_CRON)
+      await probeProvider(env);
+    await maintenance(c, event.cron, event.scheduledTime);
   },
 } satisfies ExportedHandler<Env, string>;

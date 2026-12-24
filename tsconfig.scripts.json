@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "types": ["node", "@cloudflare/workers-types"] },
-  "include": ["scripts/*.ts", "vite.config.ts"]
+  "include": ["scripts/*.ts"]
 }

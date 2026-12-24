@@ -1,7 +1,7 @@
 import { embeddingModel, embeddingDimensions } from "./embedding-config.ts";
 import { z } from "zod";
 import { conditions, document, read, snapshot, summary } from "./cards.ts";
-import { all, bytes, check, sql, type Context } from "./core.ts";
+import { all, bytes, check, sql, type Context, type Env } from "./core.ts";
 import { subject, type Inputs } from "./schema.ts";
 export function version(c: Context) {
   const e = c.env;
@@ -12,9 +12,48 @@ export function version(c: Context) {
     e.EMBEDDING_MAX_BYTES,
   ]);
 }
+function signature(e: Env) {
+  return JSON.stringify([
+    e.EMBEDDING_BASE_URL,
+    e.EMBEDDING_MODEL,
+    e.EMBEDDING_DIMENSIONS,
+    e.INDEX_VERSION,
+  ]);
+}
+function probe(e: Env) {
+  return e.DB.prepare(
+    "SELECT status,checked_at FROM embedding_probe WHERE signature=?",
+  )
+    .bind(signature(e))
+    .first<{ status: string; checked_at: number }>();
+}
+export async function providerReady(e: Env) {
+  return (await probe(e))?.status === "ready";
+}
+export async function probeProvider(e: Env) {
+  const last = await probe(e);
+  if (
+    last &&
+    (last.status === "ready" || Date.now() - last.checked_at < 3600000)
+  )
+    return;
+  let status = "ready";
+  try {
+    await requestEmbedding(e, "Knowledge Card dimension check", true);
+  } catch (err) {
+    status = err instanceof z.ZodError ? "invalid" : "unavailable";
+  }
+  await e.DB.prepare(
+    "INSERT INTO embedding_probe(signature,status,checked_at) VALUES(?,?,?) ON CONFLICT(signature) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at",
+  )
+    .bind(signature(e), status, Date.now())
+    .run();
+}
 async function embedding(c: Context, input: string) {
-  const e = c.env,
-    max = Number(e.EMBEDDING_MAX_BYTES);
+  return requestEmbedding(c.env, input, false);
+}
+async function requestEmbedding(e: Env, input: string, probeOnly: boolean) {
+  const max = Number(e.EMBEDDING_MAX_BYTES);
   const url = new URL(e.EMBEDDING_BASE_URL.replace(/\/$/, "") + "/embeddings");
   check(
     url.protocol === "https:" &&
@@ -25,6 +64,8 @@ async function embedding(c: Context, input: string) {
     "EMBEDDING_CONFIG",
     500,
   );
+  if (!probeOnly)
+    check(await providerReady(e), "EMBEDDING_CHECK_REQUIRED", 503);
   const data = new TextEncoder().encode(input);
   const clipped = new TextDecoder()
     .decode(data.slice(0, max))

@@ -12,5 +12,5 @@
     "types": ["@cloudflare/workers-types"],
     "skipLibCheck": true
   },
-  "include": ["src", "chatgpt-site/*.ts", "cloudflare.config.ts"]
+  "include": ["src", "chatgpt-site/*.ts"]
 }

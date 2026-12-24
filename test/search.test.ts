@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { local } from "./local.ts";
 import { change, create, snapshot } from "../src/cards.ts";
 import { schemas } from "../src/schema.ts";
-import { indexCard, searchCards } from "../src/search.ts";
+import {
+  probeProvider,
+  providerReady,
+  indexCard,
+  searchCards,
+} from "../src/search.ts";
 test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallback", async (t) => {
   const c = await local(t);
   let vectors = [];
@@ -28,6 +33,8 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
     assert.equal(body.dimensions, 1536);
     return Response.json({ data: [{ embedding: Array(1536).fill(0.01) }] });
   });
+  await probeProvider(c.env);
+  assert.ok(await providerReady(c.env));
   const a = await create(
     c,
     schemas.create_card.parse({
@@ -88,6 +95,13 @@ test("reject incompatible vectors and settings before Vectorize access", async (
   const provider = t.mock.method(globalThis, "fetch", async () =>
     Response.json({ data: [{ embedding: Array(size).fill(1) }] }),
   );
+  await probeProvider(c.env);
+  assert.equal(await providerReady(c.env), false);
+  await assert.rejects(indexCard(c, card.id, 1), /CHECK_REQUIRED/);
+  await c.env.DB.prepare("UPDATE embedding_probe SET checked_at=0").run();
+  size = 1536;
+  await probeProvider(c.env);
+  provider.mock.resetCalls();
   for (size of [1535, 1537, 3072]) {
     await assert.rejects(indexCard(c, card.id, 1));
     for (const mode of ["semantic", "hybrid"]) {

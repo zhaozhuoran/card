@@ -5,23 +5,22 @@
   "scripts": {
     "check": "tsc --noEmit && tsc -p tsconfig.scripts.json && node scripts/contract.ts --check",
     "test": "node --test test/*.test.ts",
-    "build": "vite build --mode development",
-    "format": "prettier --write src test scripts chatgpt-site/*.ts chatgpt-site/*.mjs cloudflare.config.ts vite.config.ts",
-    "build:production": "vite build --mode production",
+    "build": "wrangler deploy --dry-run --config wrangler.toml --outdir dist/worker",
+    "format": "prettier --write src test scripts chatgpt-site/*.ts chatgpt-site/*.mjs",
+    "build:production": "npm run build",
     "build:site": "cd chatgpt-site && node build.mjs",
-    "lint": "prettier --check src test scripts chatgpt-site/*.ts chatgpt-site/*.mjs cloudflare.config.ts vite.config.ts"
+    "lint": "prettier --check src test scripts chatgpt-site/*.ts chatgpt-site/*.mjs",
+    "validate": "npm run lint && npm run check && npm test && npm run build:site && npm run build",
+    "deploy": "node scripts/deploy.ts"
   },
   "devDependencies": {
-    "@cloudflare/config": "^1.1.1",
-    "@cloudflare/vite-plugin": "^2.0.3",
     "@cloudflare/workers-types": "^5.20261211.1",
     "@types/node": "^26.6.12",
-    "cf": "^1.1.0",
     "esbuild": "^0.28.2",
     "miniflare": "^5.20261210.0",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3",
-    "vite": "^8.4.3"
+    "wrangler": "4.174.0"
   },
   "dependencies": {
     "zod": "^4.6.7"

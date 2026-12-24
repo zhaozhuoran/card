@@ -1,7 +1,7 @@
 import { all, audit, Fault, id, job, now, sql, type Context } from "./core.ts";
 import { archive, complete, verify, cleanup } from "./attachments.ts";
 import { backup } from "./backup.ts";
-import { indexCard, version } from "./search.ts";
+import { indexCard, providerReady, version } from "./search.ts";
 type Job = {
   id: string;
   type: "archive" | "embed" | "verify" | "backup";
@@ -16,11 +16,12 @@ export async function dispatch(c: Context) {
   const rows = await all<Job>(
     sql(
       c,
-      `UPDATE jobs SET status='sent',lease_until=?,lease_id=NULL,updated_at=? WHERE id IN (SELECT id FROM jobs WHERE ${due} ORDER BY next_attempt_at LIMIT 20) RETURNING id,type,entity_id`,
+      `UPDATE jobs SET status='sent',lease_until=?,lease_id=NULL,updated_at=? WHERE id IN (SELECT id FROM jobs WHERE (${due}) AND (type!='embed' OR ?) ORDER BY next_attempt_at LIMIT 20) RETURNING id,type,entity_id`,
       now(300),
       time,
       time,
       time,
+      +(await providerReady(c.env)),
     ),
   );
   for (const row of rows) {

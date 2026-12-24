@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { release } from "../scripts/deploy.ts";
+import { compatible, migrations } from "../src/migrations.ts";
+import worker from "../src/index.ts";
+import { local } from "./local.ts";
+import { unstable_readConfig } from "wrangler";
+import {
+  embeddingDimensions,
+  embeddingModel,
+} from "../src/embedding-config.ts";
+
+test("production bindings require runtime secrets and match provider and queues", () => {
+  const config = unstable_readConfig({ config: "wrangler.toml" });
+  assert.equal(config.name, "knowledge-card");
+  assert.equal(config.routes[0].pattern, "card.example.com");
+  assert.equal(config.vars.EMBEDDING_MODEL, embeddingModel);
+  assert.equal(Number(config.vars.EMBEDDING_DIMENSIONS), embeddingDimensions);
+  for (const secret of [
+    "OWNER_ALLOWLIST",
+    "MICROSOFT_CLIENT_ID",
+    "MICROSOFT_CLIENT_SECRET",
+    "ONEDRIVE_TOKEN_ENCRYPTION_KEY",
+    "EMBEDDING_API_KEY",
+    "API_TOKEN",
+    "SITES_TOKEN",
+  ]) {
+    assert.ok(config.secrets.required.includes(secret));
+    assert.ok(!(secret in config.vars));
+  }
+  assert.equal(config.queues.consumers.length, 2);
+  for (const consumer of config.queues.consumers) {
+    assert.equal(consumer.max_retries, 5);
+    assert.ok(
+      config.queues.producers.some(
+        (p) => p.queue === consumer.dead_letter_queue,
+      ),
+    );
+  }
+});
+
+function fixture(t) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const query = (sql) => db.prepare(sql).all();
+  function apply(end = migrations.length, fail = -1) {
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY,name TEXT UNIQUE)",
+    );
+    for (let i = query("SELECT * FROM d1_migrations").length; i < end; i++) {
+      db.exec("BEGIN");
+      try {
+        db.exec(readFileSync("migrations/" + migrations[i], "utf8"));
+        if (i === fail) throw Error("injected");
+        db.prepare("INSERT INTO d1_migrations(name) VALUES(?)").run(
+          migrations[i],
+        );
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    }
+  }
+  return { db, query, apply };
+}
+test("fresh install and every upgrade retain data and serialize migration and publish", (t) => {
+  for (let n = 0; n <= migrations.length; n++) {
+    const { query, apply, db } = fixture(t);
+    if (n) {
+      apply(n);
+      db.exec("INSERT INTO owner VALUES(1,'fixture')");
+    }
+    const race = () =>
+      assert.throws(() => release(query, assert.fail, assert.fail), /holds/);
+    release(
+      query,
+      () => {
+        race();
+        apply();
+      },
+      race,
+    );
+    release(query, assert.fail, () => {});
+    if (n) assert.equal(query("SELECT id FROM owner")[0].id, "fixture");
+  }
+});
+test("partial success resumes, failure or drift never publishes", (t) => {
+  const { query, apply, db } = fixture(t);
+  assert.throws(
+    () => release(query, () => apply(4, 1), assert.fail),
+    /injected/,
+  );
+  assert.equal(query("SELECT * FROM d1_migrations").length, 1);
+  assert.throws(() => release(query, () => {}, assert.fail), /Incomplete/);
+  release(query, apply, () => {});
+  db.exec("DROP TABLE embedding_probe");
+  assert.throws(
+    () => release(query, assert.fail, assert.fail),
+    /Schema mismatch/,
+  );
+  db.exec("UPDATE d1_migrations SET name='unknown' WHERE id=1");
+  assert.throws(() => release(query, assert.fail, assert.fail), /Unexpected/);
+});
+test("HTTP, scheduled and queue handlers fail closed with an incompatible ledger", async (t) => {
+  assert.ok(compatible([...migrations, "0005_example_expand.sql"]));
+  assert.ok(!compatible([...migrations, "0005_breaking.sql"]));
+  const { env } = await local(t);
+  env.OWNER_ALLOWLIST = "other";
+  env.LIMITER = { limit: async () => ({ success: true }) };
+  await assert.rejects(worker.queue({ messages: [] }, env), /OWNER_MISMATCH/);
+  await env.DB.prepare(
+    "UPDATE d1_migrations SET name='unknown' WHERE id=1",
+  ).run();
+  const health = () =>
+    worker.fetch(new Request("https://example.org/health"), env, {});
+  assert.equal((await health()).status, 503);
+  await assert.rejects(worker.scheduled({}, env), /SCHEMA_MIGRATION_REQUIRED/);
+  await assert.rejects(
+    worker.queue({ messages: [] }, env),
+    /SCHEMA_MIGRATION_REQUIRED/,
+  );
+  await env.DB.prepare("DROP TABLE d1_migrations").run();
+  assert.equal(
+    (await (await health()).json()).error.code,
+    "SCHEMA_MAINTENANCE_REQUIRED",
+  );
+});

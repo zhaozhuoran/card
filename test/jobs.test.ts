@@ -22,6 +22,12 @@ test("expired dispatch, duplicate delivery, DLQ, blocked archival, reconciliatio
     schemas.create_card.parse({ subject: "MAT", question: "integral" }),
   );
   await dispatch(c);
+  assert.equal(sent.length, 0);
+  await db
+    .prepare("INSERT INTO embedding_probe VALUES(?,0,'ready')")
+    .bind(JSON.stringify([null, null, null, null]))
+    .run();
+  await dispatch(c);
   await dispatch(c);
   assert.equal(sent.length, 1);
   await db.prepare("UPDATE jobs SET lease_until='2000',attempts=7").run();
