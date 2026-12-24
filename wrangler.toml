@@ -1,5 +1,5 @@
 # Production only. Deployment requires a 1536-dimensional cosine index.
-name = "card-api"
+name = "knowledge-card"
 main = "src/index.ts"
 compatibility_date = "2026-12-24"
 workers_dev = false
