@@ -1,0 +1,32 @@
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { readFileSync } from "node:fs";
+import { id, type Context } from "../src/core.ts";
+export async function local(t) {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          name: "card",
+          modules: true,
+          script: "export default {fetch(){return new Response()}}",
+          d1Databases: ["DB"],
+          r2Buckets: ["STAGING"],
+          compatibilityDate: "2026-12-08",
+        },
+      ],
+    }),
+  );
+  t.after(() => mf.dispose());
+  const DB = await mf.getD1Database("DB");
+  const statements = readFileSync("migrations/0001_card.sql", "utf8")
+    .trim()
+    .split(/;\n(?=CREATE |$)/);
+  await DB.batch(statements.map((s) => DB.prepare(s)));
+  await DB.prepare("insert into owner values(1,'me')").run();
+  return {
+    owner: "me",
+    actor: "mcp",
+    request: id(),
+    env: { DB, STAGING: await mf.getR2Bucket("STAGING") },
+  } as Context;
+}
