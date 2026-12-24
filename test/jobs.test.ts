@@ -1,3 +1,4 @@
+import { probeSignature } from "../src/search.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { local } from "./local.ts";
@@ -27,7 +28,7 @@ test("expired dispatch, duplicate delivery, DLQ, blocked archival, reconciliatio
     .prepare(
       "INSERT INTO embedding_probe(signature,checked_at,status) VALUES(?,0,'ready')",
     )
-    .bind(JSON.stringify([null, null, null, null]))
+    .bind(probeSignature(c.env))
     .run();
   await dispatch(c);
   await dispatch(c);

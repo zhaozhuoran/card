@@ -12,19 +12,23 @@ export function version(c: Context) {
     e.EMBEDDING_MAX_BYTES,
   ]);
 }
-function signature(e: Env) {
+// The proxy routes by the qualified name but returns the native Google ID.
+const nativeModel = "gemini-embedding-2";
+const responseModels = [embeddingModel, nativeModel] as const;
+export function probeSignature(e: Env) {
   return JSON.stringify([
     e.EMBEDDING_BASE_URL,
     e.EMBEDDING_MODEL,
     e.EMBEDDING_DIMENSIONS,
     e.INDEX_VERSION,
+    responseModels,
   ]);
 }
 function probe(e: Env) {
   return e.DB.prepare(
     "SELECT status,checked_at,diagnostic FROM embedding_probe WHERE signature=?",
   )
-    .bind(signature(e))
+    .bind(probeSignature(e))
     .first<{ status: string; checked_at: number; diagnostic: string | null }>();
 }
 export async function providerReady(e: Env) {
@@ -48,7 +52,7 @@ export async function probeProvider(e: Env) {
   await e.DB.prepare(
     "INSERT INTO embedding_probe(signature,status,checked_at,diagnostic) VALUES(?,?,?,?) ON CONFLICT(signature) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,diagnostic=excluded.diagnostic",
   )
-    .bind(signature(e), status, Date.now(), report.diagnostic)
+    .bind(probeSignature(e), status, Date.now(), report.diagnostic)
     .run();
 }
 async function embedding(c: Context, input: string) {
@@ -104,7 +108,7 @@ async function requestEmbedding(
         ? "exact"
         : model === undefined
           ? "unspecified"
-          : model === "gemini-embedding-2"
+          : model === nativeModel
             ? "native"
             : "other";
     const code = payload?.error?.code;
@@ -114,7 +118,7 @@ async function requestEmbedding(
   }
   const result = z
     .object({
-      model: z.literal(embeddingModel).optional(),
+      model: z.enum(responseModels).optional(),
       data: z
         .array(
           z.object({

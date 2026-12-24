@@ -31,7 +31,10 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
     const body = JSON.parse(init.body);
     assert.equal(body.model, "google/gemini-embedding-2");
     assert.equal(body.dimensions, 1536);
-    return Response.json({ data: [{ embedding: Array(1536).fill(0.01) }] });
+    return Response.json({
+      model: "google/gemini-embedding-2",
+      data: [{ embedding: Array(1536).fill(0.01) }],
+    });
   });
   await probeProvider(c.env);
   assert.ok(await providerReady(c.env));
@@ -91,9 +94,10 @@ test("reject incompatible vectors and settings before Vectorize access", async (
     EMBEDDING_MAX_BYTES: "8000",
     INDEX: { query, upsert },
   });
-  let size = 0;
+  let size = 0,
+    model;
   const provider = t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ data: [{ embedding: Array(size).fill(1) }] }),
+    Response.json({ model, data: [{ embedding: Array(size).fill(1) }] }),
   );
   await probeProvider(c.env);
   assert.equal(await providerReady(c.env), false);
@@ -108,7 +112,22 @@ test("reject incompatible vectors and settings before Vectorize access", async (
   await assert.rejects(indexCard(c, card.id, 1), /CHECK_REQUIRED/);
   await c.env.DB.prepare("UPDATE embedding_probe SET checked_at=0").run();
   size = 1536;
+  model = "gemini-embedding-2-preview";
   await probeProvider(c.env);
+  assert.equal(await providerReady(c.env), false);
+  await c.env.DB.prepare("UPDATE embedding_probe SET checked_at=0").run();
+  model = "gemini-embedding-2";
+  await probeProvider(c.env);
+  assert.equal(await providerReady(c.env), true);
+  assert.equal(
+    await c.env.DB.prepare("SELECT diagnostic FROM embedding_probe").first(
+      "diagnostic",
+    ),
+    "native_1536",
+  );
+  model = "other/gemini-embedding-2";
+  await assert.rejects(indexCard(c, card.id, 1));
+  model = "gemini-embedding-2";
   provider.mock.resetCalls();
   for (size of [1535, 1537, 3072]) {
     await assert.rejects(indexCard(c, card.id, 1));
