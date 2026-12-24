@@ -1,0 +1,215 @@
+import { all, audit, Fault, id, job, now, sql, type Context } from "./core.ts";
+import { archive, complete, verify, cleanup } from "./attachments.ts";
+import { backup } from "./backup.ts";
+import { indexCard, version } from "./search.ts";
+type Job = {
+  id: string;
+  type: "archive" | "embed" | "verify" | "backup";
+  entity_id: string;
+  revision: number;
+  attempts: number;
+};
+const due =
+  "(status='pending' AND next_attempt_at<=? OR status IN ('running','sent') AND lease_until<=?)";
+export async function dispatch(c: Context) {
+  const time = now();
+  const rows = await all<Job>(
+    sql(
+      c,
+      `UPDATE jobs SET status='sent',lease_until=?,lease_id=NULL,updated_at=? WHERE id IN (SELECT id FROM jobs WHERE ${due} ORDER BY next_attempt_at LIMIT 20) RETURNING id,type,entity_id`,
+      now(300),
+      time,
+      time,
+      time,
+    ),
+  );
+  for (const row of rows) {
+    try {
+      if (row.type === "archive")
+        await sql(
+          c,
+          "UPDATE attachments SET upload_status='queued' WHERE id=? AND upload_status IN ('staged','failed','blocked')",
+          row.entity_id,
+        ).run();
+      await (row.type === "embed" ? c.env.EMBEDDINGS : c.env.ATTACHMENTS).send(
+        row.id,
+      );
+    } catch {
+      console.warn(JSON.stringify({ event: "dispatch_deferred", id: row.id }));
+    }
+  }
+}
+export async function consume(c: Context, key: string) {
+  const lease = id(),
+    time = now();
+  const row = await sql(
+    c,
+    `UPDATE jobs SET status='running',lease_id=?,lease_until=?,updated_at=? WHERE id=? AND (status='sent' OR ${due}) RETURNING *`,
+    lease,
+    now(960),
+    time,
+    key,
+    time,
+    time,
+  ).first<Job>();
+  if (!row) return;
+  let error: string | null = null,
+    status = "done",
+    attempts = row.attempts;
+  try {
+    switch (row.type) {
+      case "archive":
+        await archive(c, row.entity_id);
+        break;
+      case "verify":
+        await verify(c, row.entity_id);
+        break;
+      case "embed":
+        await indexCard(c, row.entity_id, row.revision);
+        break;
+      case "backup":
+        await backup(c);
+        break;
+    }
+  } catch (e) {
+    error = e instanceof Fault ? e.message : "SERVICE_FAILURE";
+    if (error === "ONEDRIVE_AUTH_REQUIRED") status = "blocked";
+    else if (["REFRESH_BUSY", "WAIT_CANONICAL"].includes(error))
+      status = "pending";
+    else
+      status =
+        ++attempts >= 8 || ["MODIFIED", "MISSING"].includes(error)
+          ? "failed"
+          : "pending";
+  }
+  const retryAt = now(
+    Math.min(21600, 30 * 2 ** attempts) * (1 + Math.random()),
+  );
+  const steps = [
+    sql(
+      c,
+      `SELECT CASE WHEN EXISTS(SELECT 1 FROM jobs WHERE id=? AND lease_id=?) THEN 1 ELSE json('STALE_LEASE') END`,
+      key,
+      lease,
+    ),
+  ];
+  if (error && row.type === "archive")
+    steps.push(
+      sql(
+        c,
+        "UPDATE attachments SET upload_status=? WHERE id=? AND upload_status!='archived'",
+        status === "blocked" ? "blocked" : "failed",
+        row.entity_id,
+      ),
+    );
+  if (error && row.type === "embed")
+    steps.push(
+      sql(
+        c,
+        "UPDATE cards SET embedding_status='failed' WHERE id=? AND revision=?",
+        row.entity_id,
+        row.revision,
+      ),
+    );
+  steps.push(
+    sql(
+      c,
+      `UPDATE jobs SET status=?,lease_id=NULL,lease_until=NULL,last_error=?,attempts=?,next_attempt_at=?,updated_at=? WHERE id=? AND lease_id=?`,
+      status,
+      error,
+      attempts,
+      retryAt,
+      now(),
+      key,
+      lease,
+    ),
+    audit(c, "job_" + status, "job", key, { error, attempts }),
+  );
+  await c.env.DB.batch(steps);
+  if (status === "failed") {
+    console.error(JSON.stringify({ event: "job_failed", key, error }));
+    await (
+      row.type === "embed" ? c.env.EMBEDDINGS_DLQ : c.env.ATTACHMENTS_DLQ
+    ).send(key);
+  }
+}
+export async function retry(c: Context, key?: string) {
+  const [result] = await c.env.DB.batch([
+    sql(
+      c,
+      "UPDATE jobs SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE status='failed' AND (? IS NULL OR id=?)",
+      now(),
+      now(),
+      key ?? null,
+      key ?? null,
+    ),
+    audit(c, "retry", "job", key ?? "all"),
+  ]);
+  return { retried: result.meta.changes };
+}
+async function periodic(
+  c: Context,
+  type: "verify" | "backup",
+  entity: string,
+  period: number,
+) {
+  try {
+    await job(c, type, entity, period).run();
+  } catch (e) {
+    if (!String(e).includes("DUPLICATE_jobs")) throw e;
+  }
+}
+export async function maintenance(c: Context, cron: string, timestamp: number) {
+  const period = Math.floor(timestamp / 60000);
+  if (cron === c.env.BACKUP_CRON)
+    await periodic(c, "backup", "database", period);
+  if (cron === c.env.VERIFY_CRON) {
+    let cursor = "";
+    for (;;) {
+      const rows = await all<{ id: string }>(
+        sql(
+          c,
+          "SELECT id FROM attachments WHERE upload_status='archived' AND canonical_id IS NULL AND id>? ORDER BY id LIMIT 100",
+          cursor,
+        ),
+      );
+      if (!rows.length) break;
+      for (const r of rows) await periodic(c, "verify", r.id, period);
+      cursor = rows[rows.length - 1].id;
+    }
+  }
+  await sql(
+    c,
+    "UPDATE oauth_sessions SET status='expired',encrypted_pkce_verifier=NULL,encrypted_pending_tokens=NULL WHERE expires_at<=? AND status NOT IN ('expired','confirmed')",
+    now(),
+  ).run();
+  // Rotate the scan even if a session never uploads.
+  const pending = await all<{ id: string; upload_status: string }>(
+    sql(
+      c,
+      `SELECT id,upload_status FROM attachments WHERE upload_status='pending_upload' OR (upload_status='archived' AND integrity_status='verified' AND staging_clean=0) ORDER BY checked_at,id LIMIT 12`,
+    ),
+  );
+  for (const a of pending) {
+    await sql(
+      c,
+      "UPDATE attachments SET checked_at=? WHERE id=?",
+      now(),
+      a.id,
+    ).run();
+    try {
+      if (a.upload_status === "archived") await cleanup(c, a.id);
+      else await complete(c, a.id);
+    } catch (e) {
+      if (!(e instanceof Fault && e.message === "UPLOAD_MISSING"))
+        console.warn(JSON.stringify({ event: "reconcile_failed", id: a.id }));
+    }
+  }
+  await sql(
+    c,
+    `UPDATE jobs SET status='pending',next_attempt_at=? WHERE status='done' AND type='embed' AND EXISTS(SELECT 1 FROM cards WHERE cards.id=jobs.entity_id AND cards.revision=jobs.revision AND is_deleted=0 AND coalesce(embedding_version,'')!=?)`,
+    now(),
+    version(c),
+  ).run();
+  await dispatch(c);
+}

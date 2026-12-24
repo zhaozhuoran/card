@@ -22,6 +22,9 @@ export async function local(t) {
     .trim()
     .split(/;\n(?=CREATE |$)/);
   await DB.batch(statements.map((s) => DB.prepare(s)));
+  await DB.exec(
+    readFileSync("migrations/0002_reconciliation.sql", "utf8").trim(),
+  );
   await DB.prepare("insert into owner values(1,'me')").run();
   return {
     owner: "me",

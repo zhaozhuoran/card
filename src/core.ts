@@ -2,6 +2,8 @@ export interface Env {
   DB: D1Database;
   STAGING: R2Bucket;
   ATTACHMENTS: Queue<string>;
+  ATTACHMENTS_DLQ: Queue<string>;
+  EMBEDDINGS_DLQ: Queue<string>;
   EMBEDDINGS: Queue<string>;
   INDEX: VectorizeIndex;
   OWNER_ALLOWLIST: string;

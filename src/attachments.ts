@@ -181,6 +181,11 @@ export async function cleanup(c: Context, key: string) {
     a.onedrive_drive_id
   ) {
     await c.env.STAGING.delete(a.r2_key);
+    await sql(
+      c,
+      "UPDATE attachments SET staging_clean=1 WHERE id=?",
+      key,
+    ).run();
   }
 }
 export async function verify(c: Context, key: string) {
