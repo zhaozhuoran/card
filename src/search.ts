@@ -1,0 +1,200 @@
+import { z } from "zod";
+import { conditions, document, read, snapshot, summary } from "./cards.ts";
+import { all, bytes, check, sql, type Context } from "./core.ts";
+import { subject, type Inputs } from "./schema.ts";
+export function version(c: Context) {
+  const e = c.env;
+  return JSON.stringify([
+    e.INDEX_VERSION,
+    e.EMBEDDING_MODEL,
+    e.EMBEDDING_DIMENSIONS,
+    e.EMBEDDING_MAX_BYTES,
+  ]);
+}
+async function embedding(c: Context, input: string) {
+  const e = c.env,
+    dims = Number(e.EMBEDDING_DIMENSIONS),
+    max = Number(e.EMBEDDING_MAX_BYTES);
+  const url = new URL(e.EMBEDDING_BASE_URL.replace(/\/$/, "") + "/embeddings");
+  check(
+    url.protocol === "https:" && dims > 0 && dims <= 1536 && max >= 4,
+    "EMBEDDING_CONFIG",
+    500,
+  );
+  const data = new TextEncoder().encode(input);
+  const clipped = new TextDecoder()
+    .decode(data.slice(0, max))
+    .replace(/\uFFFD$/, "");
+  const res = await fetch(url, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+    headers: {
+      Authorization: "Bearer " + e.EMBEDDING_API_KEY,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: e.EMBEDDING_MODEL,
+      input: clipped,
+      dimensions: dims,
+      encoding_format: "float",
+    }),
+  });
+  check(res.ok, "EMBEDDING_UNAVAILABLE", 503);
+  const result = z
+    .object({
+      data: z
+        .array(z.object({ embedding: z.array(z.number()).length(dims) }))
+        .length(1),
+    })
+    .parse(JSON.parse(new TextDecoder().decode(await bytes(res.body, 256000))));
+  return { values: result.data[0].embedding, truncated: data.length > max };
+}
+export async function indexCard(c: Context, key: string, revision: number) {
+  const row = await snapshot(c, key);
+  if (row.revision !== revision) return;
+  const vector = key + ":" + revision;
+  if (!row.is_deleted) {
+    await sql(
+      c,
+      "UPDATE cards SET embedding_status='processing' WHERE id=? AND revision=?",
+      key,
+      revision,
+    ).run();
+    const { values, truncated } = await embedding(
+      c,
+      document(row, row.attachments),
+    );
+    await c.env.INDEX.upsert([
+      { id: vector, values, metadata: { subject: row.subject, revision } },
+    ]);
+    const result = await sql(
+      c,
+      "UPDATE cards SET embedding_status='ready',embedding_revision=?,embedding_version=?,truncated=? WHERE id=? AND revision=? AND is_deleted=0",
+      revision,
+      version(c),
+      +truncated,
+      key,
+      revision,
+    ).run();
+    if (!result.meta.changes) await c.env.INDEX.deleteByIds([vector]);
+  } else {
+    await c.env.INDEX.deleteByIds([vector]);
+    await sql(
+      c,
+      "UPDATE cards SET embedding_status='ready',embedding_revision=NULL,embedding_version=NULL WHERE id=? AND revision=?",
+      key,
+      revision,
+    ).run();
+  }
+  if (row.embedding_revision && row.embedding_revision !== revision)
+    await c.env.INDEX.deleteByIds([key + ":" + row.embedding_revision]);
+}
+type Hit = { id: string; subject: string; revision: number; rank: number };
+type Scores = { score: number; sources: Record<string, number>; row: Hit };
+export async function searchCards(c: Context, x: Inputs["search_cards"]) {
+  const { args, where } = conditions(x),
+    q = x.query.normalize("NFKC").toLowerCase();
+  const scores = new Map<string, Scores>();
+  const offset = Number(x.cursor ?? 0);
+  check(Number.isSafeInteger(offset) && offset >= 0 && offset < 100000);
+  function add(source: string, rows: Hit[]) {
+    rows.forEach((row, i) => {
+      const entry = scores.get(row.id) ?? { score: 0, sources: {}, row };
+      if (entry.row.revision !== row.revision) return;
+      entry.sources[source] = row.rank;
+      entry.score += x.mode === "hybrid" ? 1 / (61 + i) : row.rank;
+      scores.set(row.id, entry);
+    });
+  }
+  let degraded = false;
+  if (x.mode === "semantic" || x.mode === "hybrid") {
+    try {
+      const { values } = await embedding(c, x.query);
+      const matches = await c.env.INDEX.query(values, {
+        topK: 50,
+        returnMetadata: "none",
+        filter: x.subject ? { subject: subject(x.subject).code } : undefined,
+      });
+      const valid = matches.matches.filter((m) =>
+        /^[a-f0-9-]{36}:\d+$/.test(m.id),
+      );
+      if (valid.length) {
+        const rows = await all<Hit>(
+          sql(
+            c,
+            `SELECT ${summary} FROM cards c WHERE ${where} AND c.is_deleted=0 AND c.embedding_revision=c.revision AND c.embedding_status='ready' AND c.embedding_version=? AND c.id IN (${valid.map(() => "?").join()})`,
+            ...args,
+            version(c),
+            ...valid.map((m) => m.id.split(":")[0]),
+          ),
+        );
+        add(
+          "semantic",
+          valid.flatMap((m) => {
+            const row = rows.find((r) => r.id + ":" + r.revision === m.id);
+            return row ? [{ ...row, rank: m.score }] : [];
+          }),
+        );
+      }
+    } catch {
+      degraded = true;
+    }
+  }
+  if (x.mode !== "semantic" || degraded) {
+    const base = `FROM card_fts JOIN cards c ON c.id=card_fts.card_id WHERE ${where}`;
+    if (x.mode !== "fulltext" || Array.from(q).length < 3) {
+      add(
+        "keyword",
+        await all<Hit>(
+          sql(
+            c,
+            `SELECT ${summary},1.0/instr(body,?) AS rank ${base} AND instr(body,?)>0 ORDER BY rank DESC,c.id DESC LIMIT ?`,
+            q,
+            ...args,
+            q,
+            x.top_k,
+          ),
+        ),
+      );
+    }
+    if (x.mode !== "keyword" && Array.from(q).length >= 3) {
+      add(
+        "fulltext",
+        await all<Hit>(
+          sql(
+            c,
+            `SELECT ${summary},-bm25(card_fts) AS rank ${base} AND card_fts MATCH ? ORDER BY rank DESC,c.id DESC LIMIT ?`,
+            ...args,
+            '"' + q.replaceAll('"', '""') + '"',
+            x.top_k,
+          ),
+        ),
+      );
+    }
+  }
+  const ranked = [...scores.values()]
+    .filter((r) => x.min_score == null || r.score >= x.min_score)
+    .sort((a, b) => b.score - a.score || b.row.id.localeCompare(a.row.id))
+    .slice(0, x.top_k);
+  const page = ranked.slice(offset, offset + x.limit);
+  const full = x.full
+    ? await read(
+        c,
+        page.map((r) => r.row.id),
+        x.include_deleted,
+        "search",
+      )
+    : [];
+  const items = page.flatMap(({ row, sources, score }) => {
+    const card = x.full
+      ? full.find((a) => a.id === row.id && a.revision === row.revision)
+      : { ...row, subject: subject(row.subject) };
+    return card ? [{ card, sources, score }] : [];
+  });
+  return {
+    items,
+    degraded,
+    cursor: offset + x.limit < ranked.length ? String(offset + x.limit) : null,
+  };
+}
