@@ -1,0 +1,178 @@
+import { z } from "zod";
+import {
+  all,
+  check,
+  Fault,
+  found,
+  replay,
+  sha,
+  sql,
+  type Context,
+} from "./core.ts";
+import { catalog, schemas, type Inputs } from "./schema.ts";
+import { change, create, list, read, stats } from "./cards.ts";
+import { searchCards } from "./search.ts";
+import { attachment, complete, start, stage } from "./attachments.ts";
+import { confirm, connect, disconnect, status } from "./oauth.ts";
+import { retry } from "./jobs.ts";
+export type Tool = keyof Inputs;
+export function error(e: unknown) {
+  if (e instanceof Fault) return e;
+  if (e instanceof z.ZodError) return new Fault("VALIDATION_ERROR");
+  return new Fault("INTERNAL_ERROR", 500);
+}
+export function forbid(value: unknown) {
+  if (value && typeof value === "object")
+    for (const [k, v] of Object.entries(value)) {
+      check(
+        !/purge|force|harddelete|permanent|destroy/i.test(
+          k.replace(/[^a-z]/gi, ""),
+        ),
+        "HARD_DELETE_FORBIDDEN",
+        403,
+      );
+      forbid(v);
+    }
+}
+async function save(c: Context, x: Inputs["create_card"]) {
+  const result = await create(c, x);
+  if (!x.question || result.duplicates.length) return result;
+  try {
+    const similar = await searchCards(
+      c,
+      schemas.search_cards.parse({
+        mode: "semantic",
+        query: x.question.slice(0, 500),
+        min_score: 0.92,
+        top_k: 3,
+      }),
+    );
+    return {
+      ...result,
+      similar: similar.items
+        .map((r) => r.card.id)
+        .filter((k) => k !== result.id),
+      similarity_unavailable: similar.degraded,
+    };
+  } catch {
+    return { ...result, similarity_unavailable: true };
+  }
+}
+const operations: {
+  [K in Tool]: (c: Context, input: Inputs[K]) => Promise<unknown>;
+} = {
+  create_card: save,
+  async create_cards(c, x) {
+    const items = [];
+    for (const [i, raw] of x.cards.entries()) {
+      try {
+        const data = schemas.create_card.parse(raw);
+        data.attachments.push(...x.attachments);
+        const child = {
+          ...c,
+          key: c.key
+            ? "batch:" + (await sha(JSON.stringify([c.key, i])))
+            : undefined,
+        };
+        items.push({
+          index: i,
+          result:
+            (await replay(child)) ??
+            (await save(child, schemas.create_card.parse(data))),
+        });
+      } catch (e) {
+        items.push({ index: i, error: error(e).message });
+      }
+    }
+    return { items, partial: items.some((a) => a.error) };
+  },
+  update_card: (c, x) => change(c, "update_card", x),
+  delete_card: (c, x) => change(c, "delete_card", x),
+  restore_card: (c, x) => change(c, "restore_card", x),
+  restore_revision: (c, x) => change(c, "restore_revision", x),
+  get_card: async (c, x) =>
+    found((await read(c, [x.id], x.include_deleted, "get_card"))[0]),
+  get_cards: async (c, x) => ({
+    items: await read(c, x.ids, x.include_deleted, "get_cards"),
+  }),
+  async get_revisions(c, x) {
+    const rows = await all<{ revision: number; snapshot_json: string }>(
+      sql(
+        c,
+        "SELECT * FROM card_revisions WHERE card_id=? AND revision<? ORDER BY revision DESC LIMIT ?",
+        x.id,
+        Number(x.cursor ?? Number.MAX_SAFE_INTEGER),
+        x.limit + 1,
+      ),
+    );
+    return {
+      items: rows
+        .slice(0, x.limit)
+        .map(({ snapshot_json, ...r }) => ({
+          ...r,
+          snapshot: JSON.parse(snapshot_json),
+        })),
+      cursor: rows.length > x.limit ? String(rows[x.limit - 1].revision) : null,
+    };
+  },
+  list_cards: list,
+  search_cards: searchCards,
+  get_statistics: stats,
+  get_subjects: async () => catalog,
+  add_attachment: (c, x) => change(c, "add_attachment", x),
+  delete_attachment: (c, x) => change(c, "delete_attachment", x),
+  restore_attachment: (c, x) => change(c, "restore_attachment", x),
+  get_attachment: async (c, x) => {
+    const { r2_key, ...row } = await attachment(c, x.id, x.include_deleted);
+    return { ...row, download: "/v1/attachments/" + x.id + "/content" };
+  },
+  start_upload: start,
+  complete_upload: (c, x) => complete(c, x.id),
+  retry_failed_jobs: (c, x) => retry(c, x.id),
+  onedrive_connect: connect,
+  onedrive_confirm: (c, x) => confirm(c, x.session_id),
+  onedrive_status: status,
+  onedrive_disconnect: disconnect,
+};
+export async function execute<K extends Tool>(
+  c: Context,
+  name: K,
+  raw: unknown,
+) {
+  forbid(raw);
+  check(Object.hasOwn(schemas, name), "NOT_FOUND", 404);
+  c.hash = await sha(JSON.stringify([name, raw]));
+  const input = schemas[name].parse(raw) as Inputs[K];
+  const previous = await replay(c);
+  if (previous && name === "start_upload") {
+    const x = input as Inputs["start_upload"];
+    if (x.drive_item_id || x.download_url) return start(c, x);
+  }
+  return previous ?? operations[name](c, input);
+}
+export const routes: Record<string, Tool> = {
+  "POST cards": "create_card",
+  "POST cards/batch": "create_cards",
+  "GET cards/:id": "get_card",
+  "POST cards/read": "get_cards",
+  "PATCH cards/:id": "update_card",
+  "DELETE cards/:id": "delete_card",
+  "POST cards/:id/restore": "restore_card",
+  "GET cards": "list_cards",
+  "POST search": "search_cards",
+  "POST attachments": "add_attachment",
+  "GET attachments/:id": "get_attachment",
+  "DELETE card-attachments/:id": "delete_attachment",
+  "POST card-attachments/:id/restore": "restore_attachment",
+  "GET statistics": "get_statistics",
+  "GET subjects": "get_subjects",
+  "POST jobs/retry": "retry_failed_jobs",
+  "POST onedrive/connect": "onedrive_connect",
+  "GET onedrive/status": "onedrive_status",
+  "POST onedrive/confirm": "onedrive_confirm",
+  "POST onedrive/disconnect": "onedrive_disconnect",
+  "POST uploads": "start_upload",
+  "POST uploads/:id/complete": "complete_upload",
+  "GET cards/:id/revisions": "get_revisions",
+  "POST cards/:id/revisions/restore": "restore_revision",
+};

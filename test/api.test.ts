@@ -1,0 +1,77 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { timingSafeEqual } from "node:crypto";
+import { local } from "./local.ts";
+import worker from "../src/index.ts";
+test("REST and MCP authenticate separately, enforce ownership and preserve batch progress", async (t) => {
+  Object.assign(crypto.subtle, { timingSafeEqual });
+  const c = await local(t);
+  const pending = [];
+  const env = Object.assign(c.env, {
+    API_TOKEN: "a".repeat(40),
+    SITES_TOKEN: "b".repeat(40),
+    OWNER_ALLOWLIST: "me",
+    LIMITER: { limit: async () => ({ success: true }) },
+    EMBEDDINGS: { send: async () => {} },
+  });
+  async function call(
+    path,
+    body,
+    token = env.API_TOKEN,
+    owner = "me",
+    method = "POST",
+  ) {
+    const res = await worker.fetch(
+      new Request("https://test/v1/" + path, {
+        method,
+        headers: {
+          Authorization: "Bearer " + token,
+          "X-Card-Owner": owner,
+          "Content-Type": "application/json",
+          "Idempotency-Key": path === "cards/batch" ? "save" : "other",
+        },
+        body: JSON.stringify(body),
+      }),
+      env,
+      { waitUntil: (p) => pending.push(p) },
+    );
+    await Promise.all(pending);
+    return res.json();
+  }
+  assert.equal((await call("mcp", {})).error.code, "UNAUTHORIZED");
+  assert.equal(
+    (await call("mcp", {}, env.SITES_TOKEN, "bad")).error.code,
+    "FORBIDDEN",
+  );
+  assert.equal(
+    (
+      await call(
+        "mcp",
+        { name: "get_subjects", arguments: {} },
+        env.SITES_TOKEN,
+      )
+    ).data.length,
+    6,
+  );
+  const batch = { cards: [{ subject: "English" }, { subject: "unknown" }] };
+  const result = await call("cards/batch", batch);
+  assert.equal(result.data.items[1].error, "INVALID_SUBJECT");
+  const key = result.data.items[0].result.id;
+  assert.equal((await call("cards/batch", batch)).data.items[0].result.id, key);
+  assert.equal(
+    (
+      await call(
+        "cards/" + key + "?force=true",
+        undefined,
+        env.API_TOKEN,
+        "me",
+        "DELETE",
+      )
+    ).error.code,
+    "HARD_DELETE_FORBIDDEN",
+  );
+  assert.equal(
+    (await call("cards/" + key, undefined, env.API_TOKEN, "me", "GET")).data.id,
+    key,
+  );
+});

@@ -1,0 +1,200 @@
+import { z } from "zod";
+import { bytes, check, id, sql, type Env, type Context } from "./core.ts";
+import { attachment, original, stage } from "./attachments.ts";
+import { execute, error, forbid, routes, type Tool } from "./api.ts";
+import { consume, dispatch, maintenance } from "./jobs.ts";
+import { callback } from "./oauth.ts";
+import { uuid } from "./schema.ts";
+const headers = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
+const json = (data: unknown, status = 200) =>
+  Response.json(data, { status, headers });
+function matches(received: string, expected: string) {
+  const encode = new TextEncoder();
+  return (
+    !!expected &&
+    expected.length >= 32 &&
+    encode.encode(received).length === encode.encode(expected).length &&
+    crypto.subtle.timingSafeEqual(
+      encode.encode(received),
+      encode.encode(expected),
+    )
+  );
+}
+async function context(env: Env, actor: Context["actor"]) {
+  const owner = env.OWNER_ALLOWLIST;
+  check(
+    owner && !owner.includes(",") && owner.trim() === owner,
+    "OWNER_CONFIG",
+    503,
+  );
+  const c: Context = { env, actor, owner, request: id() };
+  const pinned = await sql(c, "SELECT id FROM owner").first<string>("id");
+  if (!pinned)
+    await sql(
+      c,
+      "INSERT INTO owner SELECT 1,? WHERE NOT EXISTS(SELECT 1 FROM owner)",
+      owner,
+    ).run();
+  else check(pinned === owner, "OWNER_MISMATCH", 403);
+  check(
+    (await sql(c, "SELECT id FROM owner").first("id")) === owner,
+    "OWNER_MISMATCH",
+    403,
+  );
+  return c;
+}
+const identifier = z.string().regex(/^[\w.:@-]{1,128}$/);
+async function object(req: Request) {
+  if (!req.body) return {};
+  check(req.headers.get("Content-Type")?.split(";")[0] === "application/json");
+  const raw = new TextDecoder("utf-8", {
+    fatal: true,
+    ignoreBOM: false,
+  }).decode(await bytes(req.body, 256000));
+  try {
+    return z.record(z.string(), z.unknown()).parse(JSON.parse(raw));
+  } catch {
+    check(false);
+  }
+}
+async function handle(req: Request, env: Env, ctx: ExecutionContext) {
+  let request = id();
+  try {
+    const url = new URL(req.url),
+      path = url.pathname;
+    check(
+      (
+        await env.LIMITER.limit({
+          key: req.headers.get("cf-connecting-ip") ?? "local",
+        })
+      ).success,
+      "RATE_LIMIT",
+      429,
+    );
+    if (path === "/oauth/onedrive/callback" && req.method === "GET") {
+      await callback(await context(env, "system"), url.searchParams);
+      return new Response(
+        "授权已收到。请返回 ChatGPT 核对账户并明确确认连接。",
+        { headers: { ...headers, "Content-Type": "text/plain;charset=utf-8" } },
+      );
+    }
+    const mcp = path === "/v1/mcp" && req.method === "POST";
+    const token = req.headers.get("Authorization") ?? "";
+    const secret = mcp ? env.SITES_TOKEN : env.API_TOKEN;
+    check(
+      secret && token.startsWith("Bearer ") && matches(token.slice(7), secret),
+      "UNAUTHORIZED",
+      401,
+    );
+    if (mcp)
+      check(
+        req.headers.get("X-Card-Owner") === env.OWNER_ALLOWLIST,
+        "FORBIDDEN",
+        403,
+      );
+    const c = await context(env, mcp ? "mcp" : "api");
+    request = c.request = identifier.parse(
+      req.headers.get("X-Request-ID") ?? request,
+    );
+    const key = req.headers.get("Idempotency-Key");
+    if (key) c.key = "request:" + identifier.parse(key);
+    const params: Record<string, unknown> = {};
+    for (const [k, v] of url.searchParams) {
+      check(!Object.hasOwn(params, k));
+      params[k] =
+        k === "include_deleted"
+          ? z.stringbool().parse(v)
+          : ["limit", "expected_revision"].includes(k)
+            ? Number(v)
+            : v;
+    }
+    forbid(params);
+    let data: unknown;
+    const segments = path.split("/");
+    const [, prefix, resource, rid, action] = segments;
+    check(prefix === "v1", "NOT_FOUND", 404);
+    if (mcp) {
+      const call = z
+        .strictObject({
+          name: z.string(),
+          arguments: z.record(z.string(), z.unknown()),
+        })
+        .parse(await object(req));
+      data = await execute(c, call.name as Tool, call.arguments);
+    } else if (
+      resource === "uploads" &&
+      req.method === "PUT" &&
+      segments.length === 4
+    ) {
+      const a = await attachment(c, uuid.parse(rid));
+      check(req.headers.get("Content-Type") === a.mime_type);
+      data = await stage(c, a.id, await bytes(req.body, a.size_bytes));
+    } else if (
+      resource === "attachments" &&
+      action === "content" &&
+      segments.length === 5 &&
+      req.method === "GET"
+    ) {
+      const a = await attachment(c, uuid.parse(rid));
+      return new Response(await original(c, a), {
+        headers: {
+          ...headers,
+          "Content-Type": a.mime_type,
+          "Content-Disposition":
+            "attachment; filename*=UTF-8''" + encodeURIComponent(a.filename),
+        },
+      });
+    } else {
+      const dynamic = uuid.safeParse(rid).success;
+      const route =
+        req.method +
+        " " +
+        [
+          resource,
+          ...(dynamic ? [":id", ...segments.slice(4)] : segments.slice(3)),
+        ].join("/");
+      const name = routes[route];
+      check(name, "NOT_FOUND", 404);
+      const body = await object(req);
+      check(!dynamic || (!("id" in body) && !("id" in params)));
+      data = await execute(c, name, {
+        ...params,
+        ...body,
+        ...(dynamic ? { id: rid } : {}),
+      });
+    }
+    ctx.waitUntil(dispatch(c));
+    return json({ request_id: request, data });
+  } catch (e) {
+    const fault = error(e);
+    return json(
+      { request_id: request, error: { code: fault.message } },
+      fault.status,
+    );
+  }
+}
+export default {
+  fetch: handle,
+  async queue(batch, env) {
+    const c = await context(env, "system");
+    for (const msg of batch.messages) {
+      try {
+        await consume(c, uuid.parse(msg.body));
+        msg.ack();
+      } catch {
+        msg.retry({ delaySeconds: 60 });
+      }
+    }
+  },
+  async scheduled(event, env) {
+    await maintenance(
+      await context(env, "system"),
+      event.cron,
+      event.scheduledTime,
+    );
+  },
+} satisfies ExportedHandler<Env, string>;
