@@ -18,7 +18,8 @@ invocation_logs = false
 enabled = false
 
 [triggers]
-crons = ["*/5 * * * *", "0 18 * * *", "0 19 * * SUN"]
+# The Worker evaluates BACKUP_CRON and VERIFY_CRON on this UTC tick.
+crons = ["*/5 * * * *"]
 
 [vars]
 MICROSOFT_REDIRECT_URI = "https://card.example.com/oauth/onedrive/callback"

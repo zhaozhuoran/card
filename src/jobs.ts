@@ -160,11 +160,20 @@ async function periodic(
     if (!String(e).includes("DUPLICATE_jobs")) throw e;
   }
 }
-export async function maintenance(c: Context, cron: string, timestamp: number) {
+// Only fixed UTC times on five-minute boundaries, daily or on a named weekday.
+export function dueAt(schedule: string, timestamp: number) {
+  const date = new Date(timestamp);
+  const prefix = date.getUTCMinutes() + " " + date.getUTCHours() + " * * ";
+  const weekday = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][
+    date.getUTCDay()
+  ];
+  return schedule === prefix + "*" || schedule === prefix + weekday;
+}
+export async function maintenance(c: Context, timestamp: number) {
   const period = Math.floor(timestamp / 60000);
-  if (cron === c.env.BACKUP_CRON)
+  if (dueAt(c.env.BACKUP_CRON, timestamp))
     await periodic(c, "backup", "database", period);
-  if (cron === c.env.VERIFY_CRON) {
+  if (dueAt(c.env.VERIFY_CRON, timestamp)) {
     let cursor = "";
     for (;;) {
       const rows = await all<{ id: string }>(

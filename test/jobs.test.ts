@@ -42,7 +42,7 @@ test("expired dispatch, duplicate delivery, DLQ, blocked archival, reconciliatio
     mime_type: "text/plain",
   });
   await c.env.STAGING.put("staging/" + file.id, "abc");
-  await maintenance(c, "tick", Date.now());
+  await maintenance(c, Date.now());
   const row = await db
     .prepare("SELECT id FROM jobs WHERE type='archive'")
     .first();

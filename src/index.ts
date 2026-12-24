@@ -230,8 +230,7 @@ export default {
   },
   async scheduled(event, env) {
     const c = await context(env, "system");
-    if (event.cron !== env.BACKUP_CRON && event.cron !== env.VERIFY_CRON)
-      await probeProvider(env);
-    await maintenance(c, event.cron, event.scheduledTime);
+    await probeProvider(env);
+    await maintenance(c, event.scheduledTime);
   },
 } satisfies ExportedHandler<Env, string>;

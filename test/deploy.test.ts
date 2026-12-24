@@ -1,3 +1,4 @@
+import { dueAt } from "../src/jobs.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -30,9 +31,14 @@ test("production bindings require runtime secrets and match provider and queues"
     assert.ok(config.secrets.required.includes(secret));
     assert.ok(!(secret in config.vars));
   }
-  assert.equal(config.vars.VERIFY_CRON, "0 19 * * SUN");
-  assert.ok(config.triggers.crons.includes(config.vars.VERIFY_CRON));
-  assert.ok(config.triggers.crons.includes(config.vars.BACKUP_CRON));
+  assert.deepEqual(config.triggers.crons, ["*/5 * * * *"]);
+  const sunday = Date.UTC(2026, 11, 27, 19);
+  assert.ok(dueAt(config.vars.VERIFY_CRON, sunday));
+  assert.ok(!dueAt(config.vars.VERIFY_CRON, sunday + 300000));
+  assert.ok(!dueAt(config.vars.VERIFY_CRON, sunday + 86400000));
+  assert.ok(dueAt(config.vars.BACKUP_CRON, sunday - 3600000));
+  assert.ok(dueAt(config.vars.BACKUP_CRON, sunday - 3600000 + 86400000));
+  assert.ok(!dueAt(config.vars.BACKUP_CRON, sunday));
   assert.equal(config.queues.consumers.length, 2);
   for (const consumer of config.queues.consumers) {
     assert.equal(consumer.max_retries, 5);
