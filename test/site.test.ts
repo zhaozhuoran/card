@@ -1,0 +1,37 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import adapter from "../chatgpt-site/index.ts";
+test("private adapter discovery and authenticated forwarding", async (t) => {
+  const invoke = async (
+    method = "tools/call",
+    owner = "trusted",
+    env = { SITES_TOKEN: "private" },
+  ) => {
+    const res = await adapter.fetch(
+      new Request("https://site/mcp", {
+        method: "POST",
+        headers: { "oai-authenticated-user-id": owner },
+        body: JSON.stringify({
+          method,
+          id: 1,
+          params: { name: "get_subjects", arguments: { request_id: "retry" } },
+        }),
+      }),
+      env,
+    );
+    return (await res.json()).result;
+  };
+  assert.equal((await invoke("tools/list")).tools.length, 24);
+  assert.ok((await invoke("tools/call", "")).isError);
+  assert.ok((await invoke("tools/call", "trusted", {})).isError);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.headers["X-Card-Owner"], "trusted");
+    assert.equal(init.headers["Idempotency-Key"], "retry");
+    assert.equal(init.headers.Authorization, "Bearer private");
+    assert.equal(init.redirect, "error");
+    return Response.json({ data: ["PHY"] });
+  });
+  const result = await invoke();
+  assert.match(result.content[0].text, /PHY/);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+});

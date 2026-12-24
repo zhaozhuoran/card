@@ -1,0 +1,54 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { z } from "zod";
+import { schemas } from "../src/schema.ts";
+const instructions = readFileSync("scripts/instructions.txt", "utf8").trimEnd();
+const descriptions = {
+  onedrive_confirm:
+    "Only after the user explicitly approves the pending Microsoft account in ChatGPT. Check onedrive_status first. Select session_id when multiple.",
+  start_upload:
+    "Import original bytes using drive_item_id or a supported download_url. Otherwise create an authenticated PUT session. Pending upload means no original is saved yet.",
+  add_attachment: "Link a saved attachment_id to card id.",
+  delete_attachment: "Soft-delete a link using its relationship id.",
+  restore_attachment: "Restore a link by relationship id.",
+  get_statistics:
+    "Aggregate all matching cards. Use complete date ranges for weekly reports.",
+  create_card:
+    "Save one complete question including every part. Preserve original evidence and human provenance.",
+  create_cards:
+    "Save complete cards with optional shared attachments. Inspect per-item errors.",
+  search_cards:
+    "Rank by hybrid search by default. Use list_cards for exhaustive pagination.",
+  delete_card: "Soft-delete a card while retaining its history and evidence.",
+};
+const tools = Object.entries(schemas).map(([name, schema]) => {
+  const inputSchema = z.toJSONSchema(schema, {
+    io: "input",
+    target: "draft-7",
+  });
+  delete inputSchema.$schema;
+  if (name === "create_cards")
+    inputSchema.properties.cards.items = z.toJSONSchema(schemas.create_card, {
+      io: "input",
+      target: "draft-7",
+    });
+  inputSchema.properties.request_id = {
+    type: "string",
+    description:
+      "Unique operation ID. Reuse only for retries of the same request.",
+    maxLength: 128,
+  };
+  return {
+    name,
+    description: descriptions[name] ?? name.replaceAll("_", " "),
+    inputSchema,
+    annotations: {
+      readOnlyHint: /^(get_|list_|search_|onedrive_status)/.test(name),
+      destructiveHint: /^(delete_|onedrive_disconnect)/.test(name),
+    },
+  };
+});
+const json = JSON.stringify({ instructions, tools }, null, 2) + "\n";
+const path = "chatgpt-site/contract.json";
+if (process.argv.includes("--check")) {
+  if (readFileSync(path, "utf8") !== json) throw Error("Stale MCP contract");
+} else writeFileSync(path, json);
