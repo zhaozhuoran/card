@@ -24,7 +24,9 @@ test("expired dispatch, duplicate delivery, DLQ, blocked archival, reconciliatio
   await dispatch(c);
   assert.equal(sent.length, 0);
   await db
-    .prepare("INSERT INTO embedding_probe VALUES(?,0,'ready')")
+    .prepare(
+      "INSERT INTO embedding_probe(signature,checked_at,status) VALUES(?,0,'ready')",
+    )
     .bind(JSON.stringify([null, null, null, null]))
     .run();
   await dispatch(c);

@@ -97,6 +97,14 @@ test("reject incompatible vectors and settings before Vectorize access", async (
   );
   await probeProvider(c.env);
   assert.equal(await providerReady(c.env), false);
+  assert.equal(
+    await c.env.DB.prepare("SELECT diagnostic FROM embedding_probe").first(
+      "diagnostic",
+    ),
+    "unspecified_0",
+  );
+  await probeProvider(c.env);
+  assert.equal(provider.mock.callCount(), 1);
   await assert.rejects(indexCard(c, card.id, 1), /CHECK_REQUIRED/);
   await c.env.DB.prepare("UPDATE embedding_probe SET checked_at=0").run();
   size = 1536;

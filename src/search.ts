@@ -22,10 +22,10 @@ function signature(e: Env) {
 }
 function probe(e: Env) {
   return e.DB.prepare(
-    "SELECT status,checked_at FROM embedding_probe WHERE signature=?",
+    "SELECT status,checked_at,diagnostic FROM embedding_probe WHERE signature=?",
   )
     .bind(signature(e))
-    .first<{ status: string; checked_at: number }>();
+    .first<{ status: string; checked_at: number; diagnostic: string | null }>();
 }
 export async function providerReady(e: Env) {
   return (await probe(e))?.status === "ready";
@@ -34,25 +34,31 @@ export async function probeProvider(e: Env) {
   const last = await probe(e);
   if (
     last &&
-    (last.status === "ready" || Date.now() - last.checked_at < 3600000)
+    (last.status === "ready" ||
+      (last.diagnostic && Date.now() - last.checked_at < 3600000))
   )
     return;
   let status = "ready";
+  const report = { diagnostic: "transport" };
   try {
-    await requestEmbedding(e, "Knowledge Card dimension check", true);
+    await requestEmbedding(e, "Knowledge Card dimension check", report);
   } catch (err) {
     status = err instanceof z.ZodError ? "invalid" : "unavailable";
   }
   await e.DB.prepare(
-    "INSERT INTO embedding_probe(signature,status,checked_at) VALUES(?,?,?) ON CONFLICT(signature) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at",
+    "INSERT INTO embedding_probe(signature,status,checked_at,diagnostic) VALUES(?,?,?,?) ON CONFLICT(signature) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,diagnostic=excluded.diagnostic",
   )
-    .bind(signature(e), status, Date.now())
+    .bind(signature(e), status, Date.now(), report.diagnostic)
     .run();
 }
 async function embedding(c: Context, input: string) {
-  return requestEmbedding(c.env, input, false);
+  return requestEmbedding(c.env, input);
 }
-async function requestEmbedding(e: Env, input: string, probeOnly: boolean) {
+async function requestEmbedding(
+  e: Env,
+  input: string,
+  report?: { diagnostic: string },
+) {
   const max = Number(e.EMBEDDING_MAX_BYTES);
   const url = new URL(e.EMBEDDING_BASE_URL.replace(/\/$/, "") + "/embeddings");
   check(
@@ -64,8 +70,7 @@ async function requestEmbedding(e: Env, input: string, probeOnly: boolean) {
     "EMBEDDING_CONFIG",
     500,
   );
-  if (!probeOnly)
-    check(await providerReady(e), "EMBEDDING_CHECK_REQUIRED", 503);
+  if (!report) check(await providerReady(e), "EMBEDDING_CHECK_REQUIRED", 503);
   const data = new TextEncoder().encode(input);
   const clipped = new TextDecoder()
     .decode(data.slice(0, max))
@@ -85,7 +90,28 @@ async function requestEmbedding(e: Env, input: string, probeOnly: boolean) {
       encoding_format: "float",
     }),
   });
+  if (report) report.diagnostic = "http_" + res.status;
   check(res.ok, "EMBEDDING_UNAVAILABLE", 503);
+  const payload = JSON.parse(
+    new TextDecoder().decode(await bytes(res.body, 256000)),
+  );
+  if (report) {
+    // Only fixed labels and numeric metadata may cross the provider boundary.
+    const vector = payload?.data?.[0]?.embedding;
+    const model = payload?.model;
+    const label =
+      model === embeddingModel
+        ? "exact"
+        : model === undefined
+          ? "unspecified"
+          : model === "gemini-embedding-2"
+            ? "native"
+            : "other";
+    const code = payload?.error?.code;
+    report.diagnostic = payload?.error
+      ? "provider_error_" + (Number.isInteger(code) ? code : "unknown")
+      : label + "_" + (Array.isArray(vector) ? vector.length : "no_array");
+  }
   const result = z
     .object({
       model: z.literal(embeddingModel).optional(),
@@ -97,7 +123,7 @@ async function requestEmbedding(e: Env, input: string, probeOnly: boolean) {
         )
         .length(1),
     })
-    .parse(JSON.parse(new TextDecoder().decode(await bytes(res.body, 256000))));
+    .parse(payload);
   return { values: result.data[0].embedding, truncated: data.length > max };
 }
 export async function indexCard(c: Context, key: string, revision: number) {
