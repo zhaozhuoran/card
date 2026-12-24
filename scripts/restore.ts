@@ -27,15 +27,15 @@ export async function restore(dir: string) {
     JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")),
   );
   const output: string[] = [];
-  function emit(s: string) {
-    db.exec(s);
-    output.push(s);
-  }
-  function literal(v: unknown) {
-    if (v == null) return "NULL";
-    if (typeof v === "number" && Number.isFinite(v)) return String(v);
-    if (typeof v !== "string" || v.includes("\0")) throw Error("invalid value");
-    return "'" + v.replaceAll("'", "''") + "'";
+  // Use bound values even for large snapshots. D1 limits SQL statement length.
+  function emit(table: string, row: Record<string, string | number | null>) {
+    const keys = Object.keys(row);
+    if (!keys.every((k) => /^[a-z_0-9]+$/.test(k)))
+      throw Error("invalid column");
+    const sql = `INSERT INTO ${table}(${keys.join()}) VALUES(${keys.map(() => "?").join()})`;
+    const params = Object.values(row);
+    db.prepare(sql).run(...params);
+    output.push(JSON.stringify({ sql, params }));
   }
   let count = 0;
   for (const p of m.parts) {
@@ -65,12 +65,7 @@ export async function restore(dir: string) {
           lease_id: null,
           lease_until: null,
         });
-      const keys = Object.keys(row);
-      if (!keys.every((k) => /^[a-z_0-9]+$/.test(k)))
-        throw Error("invalid column");
-      emit(
-        `INSERT INTO ${p.table}(${keys.join()}) VALUES(${keys.map((k) => literal(row[k])).join()});`,
-      );
+      emit(p.table, row);
       count++;
     }
   }
@@ -88,21 +83,20 @@ export async function restore(dir: string) {
         "select * from card_attachments where card_id=? order by sort_order,id",
       )
       .all(row.id);
-    emit(
-      `INSERT INTO card_fts VALUES(${literal(row.id)},${literal(
-        document(
-          content.parse(
-            Object.fromEntries(
-              Object.keys(content.shape).map((k) => [k, row[k]]),
-            ),
+    emit("card_fts", {
+      card_id: String(row.id),
+      body: document(
+        content.parse(
+          Object.fromEntries(
+            Object.keys(content.shape).map((k) => [k, row[k]]),
           ),
-          links.map((l) => ({
-            is_deleted: Number(l.is_deleted),
-            description: l.description == null ? null : String(l.description),
-          })),
         ),
-      )});`,
-    );
+        links.map((l) => ({
+          is_deleted: Number(l.is_deleted),
+          description: l.description == null ? null : String(l.description),
+        })),
+      ),
+    });
   }
   db.close();
   return output.join("\n");

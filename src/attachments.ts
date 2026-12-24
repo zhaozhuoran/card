@@ -180,7 +180,11 @@ export async function cleanup(c: Context, key: string) {
     a.onedrive_item_id &&
     a.onedrive_drive_id
   ) {
-    await c.env.STAGING.delete(a.r2_key);
+    // Delayed retries cannot rely on an old successful verification.
+    if (await c.env.STAGING.head(a.r2_key)) {
+      await verify(c, key);
+      await c.env.STAGING.delete(a.r2_key);
+    }
     await sql(
       c,
       "UPDATE attachments SET staging_clean=1 WHERE id=?",
