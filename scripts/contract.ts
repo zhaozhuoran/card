@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { schemas } from "../src/schema.ts";
 const instructions = readFileSync("scripts/instructions.txt", "utf8").trimEnd();
-const descriptions = {
+const descriptions: Record<string, string> = {
   onedrive_confirm:
     "Only after the user explicitly approves the pending Microsoft account in ChatGPT. Check onedrive_status first. Select session_id when multiple.",
   start_upload:
@@ -26,7 +26,11 @@ const tools = Object.entries(schemas).map(([name, schema]) => {
     target: "draft-7",
   });
   delete inputSchema.$schema;
-  if (name === "create_cards")
+  if (!inputSchema.properties) throw Error("Expected object schema");
+  if (
+    name === "create_cards" &&
+    typeof inputSchema.properties.cards === "object"
+  )
     inputSchema.properties.cards.items = z.toJSONSchema(schemas.create_card, {
       io: "input",
       target: "draft-7",

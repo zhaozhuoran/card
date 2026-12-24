@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tables } from "../src/backup.ts";
 import { sha } from "../src/core.ts";
+import { content } from "../src/schema.ts";
 import { document } from "../src/cards.ts";
 import { z } from "zod";
 const manifest = z.object({
@@ -43,7 +44,9 @@ export async function restore(dir: string) {
     const lines = data.trimEnd().split("\n");
     if (lines.length !== p.count) throw Error("count mismatch");
     for (const line of lines) {
-      const row = JSON.parse(line);
+      const row = z
+        .record(z.string(), z.union([z.string(), z.number(), z.null()]))
+        .parse(JSON.parse(line));
       if (p.table === "cards")
         Object.assign(row, {
           read_count: 0,
@@ -54,7 +57,8 @@ export async function restore(dir: string) {
         });
       if (
         p.table === "jobs" &&
-        (row.type === "embed" || ["running", "sent"].includes(row.status))
+        (row.type === "embed" ||
+          ["running", "sent"].includes(String(row.status)))
       )
         Object.assign(row, {
           status: "pending",
@@ -85,7 +89,19 @@ export async function restore(dir: string) {
       )
       .all(row.id);
     emit(
-      `INSERT INTO card_fts VALUES(${literal(row.id)},${literal(document(row, links))});`,
+      `INSERT INTO card_fts VALUES(${literal(row.id)},${literal(
+        document(
+          content.parse(
+            Object.fromEntries(
+              Object.keys(content.shape).map((k) => [k, row[k]]),
+            ),
+          ),
+          links.map((l) => ({
+            is_deleted: Number(l.is_deleted),
+            description: l.description == null ? null : String(l.description),
+          })),
+        ),
+      )});`,
     );
   }
   db.close();

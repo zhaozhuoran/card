@@ -63,7 +63,10 @@ function decode(row: Card) {
     row[k] = JSON.parse(String(row[k]));
   return row;
 }
-export function document(row: Content, links: Link[]) {
+export function document(
+  row: Content,
+  links: Pick<Link, "is_deleted" | "description">[],
+) {
   const s = subject(row.subject);
   return [
     s.code,
