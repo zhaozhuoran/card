@@ -4,6 +4,7 @@ import { attachment, original, stage } from "./attachments.ts";
 import { execute, error, forbid, routes, type Tool } from "./api.ts";
 import { consume, dispatch, maintenance } from "./jobs.ts";
 import { callback } from "./oauth.ts";
+import { uploadPage, validateUpload, uploadLink } from "./upload-page.ts";
 import { uuid } from "./schema.ts";
 const headers = {
   "Cache-Control": "no-store",
@@ -82,6 +83,24 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
         { headers: { ...headers, "Content-Type": "text/plain;charset=utf-8" } },
       );
     }
+    if (path === "/upload" && req.method === "GET") return uploadPage();
+    const capability = req.headers.get("X-Card-Upload");
+    if (capability) {
+      const target = /^\/v1\/uploads\/([a-f0-9-]{36})$/.exec(path);
+      check(
+        target && req.method === "PUT" && !url.search,
+        "UPLOAD_DENIED",
+        403,
+      );
+      const key = uuid.parse(target[1]);
+      await validateUpload(env, key, capability);
+      const c = await context(env, "api");
+      const a = await attachment(c, key);
+      check(a.upload_status === "pending_upload", "UPLOAD_CLOSED", 409);
+      const data = await stage(c, key, await bytes(req.body, a.size_bytes));
+      ctx.waitUntil(dispatch(c));
+      return json({ request_id: request, data });
+    }
     const mcp = path === "/v1/mcp" && req.method === "POST";
     const token = req.headers.get("Authorization") ?? "";
     const secret = mcp ? env.SITES_TOKEN : env.API_TOKEN;
@@ -102,7 +121,7 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
     );
     const key = req.headers.get("Idempotency-Key");
     if (key) c.key = "request:" + identifier.parse(key);
-    const params: Record<string, unknown> = {};
+    const params: Record<string, unknown> = Object.create(null);
     for (const [k, v] of url.searchParams) {
       check(!Object.hasOwn(params, k));
       params[k] =
@@ -168,6 +187,15 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
       });
     }
     ctx.waitUntil(dispatch(c));
+    if (
+      data &&
+      typeof data === "object" &&
+      "upload_status" in data &&
+      data.upload_status === "pending_upload" &&
+      "id" in data
+    ) {
+      data = { ...data, upload_url: await uploadLink(env, String(data.id)) };
+    }
     return json({ request_id: request, data });
   } catch (e) {
     const fault = error(e);

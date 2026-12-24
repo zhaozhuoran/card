@@ -75,3 +75,24 @@ test("REST and MCP authenticate separately, enforce ownership and preserve batch
     key,
   );
 });
+import { uploadLink, validateUpload } from "../src/upload-page.ts";
+import { id } from "../src/core.ts";
+test("upload grants bind owner, operation, id and expiry", async (t) => {
+  Object.assign(crypto.subtle, { timingSafeEqual });
+  const env = {
+    API_TOKEN: "x".repeat(32),
+    MICROSOFT_REDIRECT_URI: "https://example.org/callback",
+    OWNER_ALLOWLIST: "user",
+  };
+  const key = id(),
+    url = new URL(await uploadLink(env, key)),
+    token = url.hash.slice(1);
+  assert.equal(url.search, "");
+  await validateUpload(env, key, token);
+  await assert.rejects(validateUpload(env, id(), token));
+  await assert.rejects(
+    validateUpload({ ...env, OWNER_ALLOWLIST: "other" }, key, token),
+  );
+  t.mock.method(Date, "now", () => Number.MAX_SAFE_INTEGER);
+  await assert.rejects(validateUpload(env, key, token));
+});
