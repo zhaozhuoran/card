@@ -25,6 +25,7 @@ test("private adapter discovery and authenticated forwarding", async (t) => {
   assert.ok((await invoke("tools/call", "")).isError);
   assert.ok((await invoke("tools/call", "trusted", {})).isError);
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "https://card.example.com/v1/mcp");
     assert.equal(init.headers["X-Card-Owner"], "trusted");
     assert.equal(init.headers["Idempotency-Key"], "retry");
     assert.equal(init.headers.Authorization, "Bearer private");

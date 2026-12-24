@@ -1,0 +1,88 @@
+# Production only. Deployment requires a 3072-dimensional cosine index.
+name = "card-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-24"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "card.example.com", custom_domain = true }]
+
+[observability]
+redact_query_string = true
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+[triggers]
+crons = ["*/5 * * * *", "0 18 * * *", "0 19 * * 0"]
+
+[vars]
+MICROSOFT_REDIRECT_URI = "https://card.example.com/oauth/onedrive/callback"
+ONEDRIVE_ROOT_PATH = "/示例/Card"
+EMBEDDING_BASE_URL = "https://openrouter.ai/api/v1"
+EMBEDDING_MODEL = "google/gemini-embedding-2"
+EMBEDDING_DIMENSIONS = "3072"
+EMBEDDING_MAX_BYTES = "8000"
+INDEX_VERSION = "v1"
+FILE_HOSTS = ""
+BACKUP_CRON = "0 18 * * *"
+VERIFY_CRON = "0 19 * * 0"
+
+# Keep owner and application IDs out of source control as well.
+[secrets]
+required = ["OWNER_ALLOWLIST", "MICROSOFT_CLIENT_ID", "API_TOKEN", "SITES_TOKEN", "MICROSOFT_CLIENT_SECRET", "ONEDRIVE_TOKEN_ENCRYPTION_KEY", "EMBEDDING_API_KEY"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "card"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "STAGING"
+bucket_name = "card-staging"
+
+[[vectorize]]
+binding = "INDEX"
+index_name = "card-embeddings"
+
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1000"
+simple = { limit = 120, period = 60 }
+
+[[queues.producers]]
+binding = "ATTACHMENTS"
+queue = "card-attachments"
+
+[[queues.producers]]
+binding = "EMBEDDINGS"
+queue = "card-embeddings"
+
+[[queues.producers]]
+binding = "ATTACHMENTS_DLQ"
+queue = "card-attachments-dlq"
+
+[[queues.producers]]
+binding = "EMBEDDINGS_DLQ"
+queue = "card-embeddings-dlq"
+
+[[queues.consumers]]
+queue = "card-attachments"
+dead_letter_queue = "card-attachments-dlq"
+max_batch_size = 1
+max_batch_timeout = 3
+max_retries = 5
+max_concurrency = 2
+
+[[queues.consumers]]
+queue = "card-embeddings"
+dead_letter_queue = "card-embeddings-dlq"
+max_batch_size = 1
+max_batch_timeout = 3
+max_retries = 5
+max_concurrency = 2

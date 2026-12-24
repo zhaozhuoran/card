@@ -1,3 +1,4 @@
+import { embeddingModel, embeddingDimensions } from "./embedding-config.ts";
 import { z } from "zod";
 import { conditions, document, read, snapshot, summary } from "./cards.ts";
 import { all, bytes, check, sql, type Context } from "./core.ts";
@@ -13,11 +14,14 @@ export function version(c: Context) {
 }
 async function embedding(c: Context, input: string) {
   const e = c.env,
-    dims = Number(e.EMBEDDING_DIMENSIONS),
     max = Number(e.EMBEDDING_MAX_BYTES);
   const url = new URL(e.EMBEDDING_BASE_URL.replace(/\/$/, "") + "/embeddings");
   check(
-    url.protocol === "https:" && dims > 0 && dims <= 1536 && max >= 4,
+    url.protocol === "https:" &&
+      e.EMBEDDING_MODEL === embeddingModel &&
+      e.EMBEDDING_DIMENSIONS === String(embeddingDimensions) &&
+      Number.isSafeInteger(max) &&
+      max >= 4,
     "EMBEDDING_CONFIG",
     500,
   );
@@ -36,15 +40,20 @@ async function embedding(c: Context, input: string) {
     body: JSON.stringify({
       model: e.EMBEDDING_MODEL,
       input: clipped,
-      dimensions: dims,
+      dimensions: embeddingDimensions,
       encoding_format: "float",
     }),
   });
   check(res.ok, "EMBEDDING_UNAVAILABLE", 503);
   const result = z
     .object({
+      model: z.literal(embeddingModel).optional(),
       data: z
-        .array(z.object({ embedding: z.array(z.number()).length(dims) }))
+        .array(
+          z.object({
+            embedding: z.array(z.number()).length(embeddingDimensions),
+          }),
+        )
         .length(1),
     })
     .parse(JSON.parse(new TextDecoder().decode(await bytes(res.body, 256000))));

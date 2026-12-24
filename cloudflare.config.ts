@@ -1,3 +1,4 @@
+import { embeddingModel, embeddingDimensions } from "./src/embedding-config.ts";
 import { bindings as b, defineConfig, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 declare const process: { env: Record<string, string | undefined> };
@@ -47,7 +48,9 @@ export default defineConfig((ctx) => {
       env: {
         DB: b.d1({
           name: name("card"),
-          id: setting("CARD_D1_ID") || undefined,
+          id: prod
+            ? setting("CARD_D1_ID")
+            : env.CARD_D1_ID || undefined,
         }),
         STAGING: b.r2({ name: name("card-staging") }),
         ATTACHMENTS: b.queue({ name: archive }),
@@ -55,7 +58,7 @@ export default defineConfig((ctx) => {
         ATTACHMENTS_DLQ: b.queue({ name: archive + "-dlq" }),
         EMBEDDINGS_DLQ: b.queue({ name: embed + "-dlq" }),
         INDEX: b.vectorize({
-          name: name(setting("VECTOR_INDEX", "card-knowledge")),
+          name: embed,
         }),
         LIMITER: b.rateLimit({
           namespace: prod ? "1000" : "1001",
@@ -72,10 +75,8 @@ export default defineConfig((ctx) => {
         EMBEDDING_BASE_URL: b.text(
           setting("EMBEDDING_BASE_URL", "https://openrouter.ai/api/v1"),
         ),
-        EMBEDDING_MODEL: b.text(
-          setting("EMBEDDING_MODEL", "openai/text-embedding-3-small"),
-        ),
-        EMBEDDING_DIMENSIONS: b.text(setting("EMBEDDING_DIMENSIONS", "1536")),
+        EMBEDDING_MODEL: b.text(embeddingModel),
+        EMBEDDING_DIMENSIONS: b.text(String(embeddingDimensions)),
         EMBEDDING_MAX_BYTES: b.text(setting("EMBEDDING_MAX_BYTES", "8000")),
         INDEX_VERSION: b.text(setting("INDEX_VERSION", "v1")),
         FILE_HOSTS: b.text(env.FILE_HOSTS ?? ""),

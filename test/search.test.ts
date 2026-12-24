@@ -9,10 +9,10 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
   let vectors = [];
   Object.assign(c.env, {
     INDEX_VERSION: "v1",
-    EMBEDDING_MODEL: "model",
+    EMBEDDING_MODEL: "google/gemini-embedding-2",
     EMBEDDING_BASE_URL: "https://example.org",
     EMBEDDING_MAX_BYTES: "16",
-    EMBEDDING_DIMENSIONS: "2",
+    EMBEDDING_DIMENSIONS: "3072",
     INDEX: {
       upsert: async (rows) => vectors.push(...rows),
       deleteByIds: async () => {},
@@ -21,9 +21,12 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
       }),
     },
   });
-  t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ data: [{ embedding: [1, 0] }] }),
-  );
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, "google/gemini-embedding-2");
+    assert.equal(body.dimensions, 3072);
+    return Response.json({ data: [{ embedding: Array(3072).fill(0.01) }] });
+  });
   const a = await create(
     c,
     schemas.create_card.parse({
@@ -32,6 +35,7 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
     }),
   );
   await indexCard(c, a.id, 1);
+  assert.equal(vectors[0].values.length, 3072);
   const search = (mode, query = "动量守恒", args = {}) =>
     searchCards(c, schemas.search_cards.parse({ query, mode, ...args }));
   for (const mode of ["fulltext", "keyword", "semantic", "hybrid"])
@@ -62,4 +66,44 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
       .length,
     1,
   );
+});
+
+test("reject incompatible vectors and settings before Vectorize access", async (t) => {
+  const c = await local(t);
+  const card = await create(
+    c,
+    schemas.create_card.parse({ subject: "Physics", question: "momentum" }),
+  );
+  const query = t.mock.fn(),
+    upsert = t.mock.fn();
+  Object.assign(c.env, {
+    EMBEDDING_MODEL: "google/gemini-embedding-2",
+    EMBEDDING_DIMENSIONS: "3072",
+    EMBEDDING_BASE_URL: "https://example.org",
+    EMBEDDING_MAX_BYTES: "8000",
+    INDEX: { query, upsert },
+  });
+  let size = 0;
+  const provider = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: [{ embedding: Array(size).fill(1) }] }),
+  );
+  for (size of [1536, 3071, 3073]) {
+    await assert.rejects(indexCard(c, card.id, 1));
+    for (const mode of ["semantic", "hybrid"]) {
+      const result = await searchCards(
+        c,
+        schemas.search_cards.parse({ mode, query: "momentum" }),
+      );
+      assert.equal(result.degraded, true);
+    }
+  }
+  assert.equal(provider.mock.callCount(), 9);
+  c.env.EMBEDDING_DIMENSIONS = "1536";
+  await assert.rejects(indexCard(c, card.id, 1), /EMBEDDING_CONFIG/);
+  c.env.EMBEDDING_DIMENSIONS = "3072";
+  c.env.EMBEDDING_MODEL = "other";
+  await assert.rejects(indexCard(c, card.id, 1), /EMBEDDING_CONFIG/);
+  assert.equal(provider.mock.callCount(), 9);
+  assert.equal(query.mock.callCount(), 0);
+  assert.equal(upsert.mock.callCount(), 0);
 });
