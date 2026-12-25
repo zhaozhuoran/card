@@ -7,6 +7,7 @@ export interface Env {
   EMBEDDINGS: Queue<string>;
   INDEX: VectorizeIndex;
   OWNER_ALLOWLIST: string;
+  CARD_E2E_TEST_SECRET?: string;
   API_TOKEN: string;
   SITES_TOKEN: string;
   MICROSOFT_CLIENT_ID: string;

@@ -31,7 +31,24 @@ type Connection = {
   token_expires_at: string;
 };
 async function cipher(c: Context, label: string, iv: Uint8Array<ArrayBuffer>) {
-  const key = unbase64(c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY);
+  const encoded = c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY?.trim();
+  check(
+    encoded && /^[A-Za-z0-9+/_-]{43}=?$/.test(encoded),
+    "ONEDRIVE_KEY_ENCODING",
+    503,
+  );
+  const normalized = encoded
+    .replaceAll("-", "+")
+    .replaceAll("_", "/")
+    .padEnd(44, "=");
+  const key = unbase64(normalized);
+  if (normalized !== encoded)
+    console.info(
+      JSON.stringify({
+        event: "onedrive_key_normalized",
+        stage: /[-_]/.test(encoded) ? "base64url" : "padding",
+      }),
+    );
   check(key.length === 32, "KEY_CONFIG", 500);
   return {
     key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, [
@@ -103,6 +120,13 @@ async function exchange(c: Context, args: Record<string, string>) {
   return t;
 }
 export async function connect(c: Context) {
+  check(
+    c.env.MICROSOFT_CLIENT_ID?.trim() &&
+      c.env.MICROSOFT_CLIENT_SECRET?.trim() &&
+      c.env.MICROSOFT_REDIRECT_URI?.startsWith("https://"),
+    "ONEDRIVE_CLIENT_CONFIG",
+    503,
+  );
   const state = random(),
     verifier = random(),
     session = id(),
@@ -115,6 +139,7 @@ export async function connect(c: Context) {
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replaceAll("=", "");
+  const encrypted = await seal(c, "pkce:" + session, verifier);
   await c.env.DB.batch([
     sql(
       c,
@@ -122,12 +147,14 @@ export async function connect(c: Context) {
       session,
       c.owner,
       await sha(state),
-      await seal(c, "pkce:" + session, verifier),
+      encrypted,
       expires,
       now(),
     ),
     audit(c, "connect", "session", session),
-  ]);
+  ]).catch(() => {
+    throw new Fault("ONEDRIVE_SESSION_WRITE", 503);
+  });
   return {
     session_id: session,
     expires_at: expires,

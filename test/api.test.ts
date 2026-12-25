@@ -100,3 +100,46 @@ test("upload grants bind owner, operation, id and expiry", async (t) => {
   t.mock.method(Date, "now", () => Number.MAX_SAFE_INTEGER);
   await assert.rejects(validateUpload(env, key, token));
 });
+
+test("temporary credential only grants the HTTPS catalog without query parameters", async (t) => {
+  Object.assign(crypto.subtle, { timingSafeEqual });
+  const { env } = await local(t);
+  env.LIMITER = { limit: async () => ({ success: true }) };
+  const value = Buffer.from(
+    crypto.getRandomValues(new Uint8Array(32)),
+  ).toString("hex");
+  const call = async (
+    key = value,
+    path = "https://test/v1/subjects",
+    method = "GET",
+  ) =>
+    (
+      await worker.fetch(
+        new Request(path, {
+          method,
+          headers: key ? { Authorization: "CardTest " + key } : {},
+        }),
+        env,
+        {},
+      )
+    ).status;
+  for (const invalid of [undefined, "", "invalid", "0".repeat(64)]) {
+    env.CARD_E2E_TEST_SECRET = invalid;
+    assert.equal(await call(invalid), 401);
+  }
+  env.CARD_E2E_TEST_SECRET = value;
+  assert.equal(await call(""), 401);
+  assert.equal(await call(value.split("").reverse().join("")), 401);
+  assert.equal(await call(value, "http://test/v1/subjects"), 401);
+  assert.equal(await call(), 200);
+  for (const path of [
+    "subjects?x=1",
+    "cards",
+    "attachments",
+    "onedrive/status",
+  ])
+    assert.equal(await call(value, "https://test/v1/" + path), 403);
+  assert.equal(await call(value, "https://test/v1/mcp", "POST"), 403);
+  delete env.CARD_E2E_TEST_SECRET;
+  assert.equal(await call(), 401);
+});

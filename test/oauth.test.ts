@@ -176,3 +176,37 @@ test("multiple pending sessions require selection and revoked refresh grants blo
   await disconnect(c);
   await assert.rejects(confirm(c), /INVALID_STATE/);
 });
+
+import { job } from "../src/core.ts";
+import { consume, dispatch } from "../src/jobs.ts";
+test("URL-safe keys, malformed keys and confirmation releasing two blocked backups once", async (t) => {
+  const c = await local(t);
+  await authorize(t, c);
+  const sent: string[] = [];
+  c.env.ATTACHMENTS = { send: async (key) => sent.push(key) };
+  for (const period of [1, 2]) {
+    await job(c, "backup", "database", period).run();
+  }
+  await dispatch(c);
+  for (const key of sent) await consume(c, key);
+  await dispatch(c);
+  assert.equal(sent.length, 2);
+  assert.equal((await status(c)).attention.length, 2);
+  await confirm(c);
+  await dispatch(c);
+  await dispatch(c);
+  assert.deepEqual(sent.slice(2).sort(), sent.slice(0, 2).sort());
+  c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 255).toString(
+    "base64url",
+  );
+  const link = await connect(c);
+  const u = new URL(link.authorization_url);
+  assert.equal(u.pathname, "/consumers/oauth2/v2.0/authorize");
+  assert.equal(
+    u.searchParams.get("redirect_uri"),
+    c.env.MICROSOFT_REDIRECT_URI,
+  );
+  assert.equal(u.searchParams.get("code_challenge")?.length, 43);
+  c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = "invalid!";
+  await assert.rejects(connect(c), /ONEDRIVE_KEY_ENCODING/);
+});

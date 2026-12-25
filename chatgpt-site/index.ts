@@ -86,7 +86,18 @@ export default {
             data?: unknown;
             error?: { code: string };
           }>();
-          if (!r.ok) return fail(result.error?.code ?? "BACKEND_ERROR");
+          if (!r.ok) {
+            const code = result.error?.code;
+            return fail(
+              (code && /^[A-Z0-9_]{1,64}$/.test(code)
+                ? code
+                : "BACKEND_ERROR") +
+                " · HTTP " +
+                r.status +
+                " · request_id " +
+                key,
+            );
+          }
           if (!Object.hasOwn(result, "data"))
             return fail("INVALID_BACKEND_RESPONSE");
           return reply({

@@ -7,7 +7,7 @@ import { execute, error, forbid, routes, type Tool } from "./api.ts";
 import { consume, dispatch, maintenance } from "./jobs.ts";
 import { callback } from "./oauth.ts";
 import { uploadPage, validateUpload, uploadLink } from "./upload-page.ts";
-import { uuid } from "./schema.ts";
+import { catalog, uuid } from "./schema.ts";
 const headers = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -55,11 +55,12 @@ const identifier = z.string().regex(/^[\w.:@-]{1,128}$/);
 async function object(req: Request) {
   if (!req.body) return {};
   check(req.headers.get("Content-Type")?.split(";")[0] === "application/json");
-  const raw = new TextDecoder("utf-8", {
-    fatal: true,
-    ignoreBOM: false,
-  }).decode(await bytes(req.body, 256000));
+  const data = await bytes(req.body, 256000);
   try {
+    const raw = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: false,
+    }).decode(data);
     return z.record(z.string(), z.unknown()).parse(JSON.parse(raw));
   } catch {
     check(false);
@@ -113,6 +114,25 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
     }
     const mcp = path === "/v1/mcp" && req.method === "POST";
     const token = req.headers.get("Authorization") ?? "";
+    const testSecret = env.CARD_E2E_TEST_SECRET;
+    if (token.startsWith("CardTest ")) {
+      check(
+        url.protocol === "https:" &&
+          testSecret &&
+          /^[0-9a-f]{64}$/.test(testSecret) &&
+          new Set(testSecret).size >= 12 &&
+          matches(token.slice(9), testSecret),
+        "UNAUTHORIZED",
+        401,
+      );
+      const allowed =
+        req.method === "GET" && path === "/v1/subjects" && !url.search;
+      console.info(
+        JSON.stringify({ event: "test_auth", request_id: request, allowed }),
+      );
+      check(allowed, "FORBIDDEN", 403);
+      return json({ request_id: request, data: catalog });
+    }
     const secret = mcp ? env.SITES_TOKEN : env.API_TOKEN;
     check(
       secret && token.startsWith("Bearer ") && matches(token.slice(7), secret),
@@ -209,6 +229,20 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
     return json({ request_id: request, data });
   } catch (e) {
     const fault = error(e);
+    if (fault.status >= 500)
+      console.error(
+        JSON.stringify({
+          event: "request_failure",
+          request_id: request,
+          code: fault.message,
+          status: fault.status,
+          stage: String(e).includes("D1_ERROR")
+            ? "database"
+            : e instanceof DOMException
+              ? "web_api"
+              : "handler",
+        }),
+      );
     return json(
       { request_id: request, error: { code: fault.message } },
       fault.status,
