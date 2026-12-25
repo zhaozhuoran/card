@@ -39,63 +39,68 @@ function encryptionKey(value: string) {
       .replaceAll("-", "+")
       .replaceAll("_", "/")
       .padEnd(44, "=");
-    if (normalized !== value)
-      console.info(
-        JSON.stringify({
-          event: "onedrive_key_normalized",
-          stage:
-            base !== encoded
-              ? "decorated"
-              : /[-_]/.test(base)
-                ? "base64url"
-                : "padding",
-        }),
-      );
     return unbase64(normalized);
   }
   const hex = encoded.replace(/^(hex:|0x)/i, "");
   if (/^[a-f0-9]{64}$/i.test(hex)) {
-    console.info(
-      JSON.stringify({ event: "onedrive_key_normalized", stage: "hex" }),
-    );
     return Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
   }
-  console.error(
-    JSON.stringify({
-      event: "onedrive_key_invalid",
-      stage:
-        encoded.length < 32
-          ? "short"
-          : encoded.length === 32
-            ? "raw_length"
-            : encoded.length > 44
-              ? "long"
-              : "malformed",
-    }),
+  // Legacy deployments may bind an opaque random secret instead of encoded bytes.
+  // Never truncate or pad it into an AES key. Reject weak shapes and broken prefixes.
+  check(
+    /^[!-~]{32,128}$/.test(value) &&
+      new Set(value).size >= 16 &&
+      !/^(?:hex:|0x|base64(?:url)?:)/i.test(value),
+    "ONEDRIVE_KEY_ENCODING",
+    503,
   );
-  throw new Fault("ONEDRIVE_KEY_ENCODING", 503);
+  return null;
 }
 async function cipher(c: Context, label: string, iv: Uint8Array<ArrayBuffer>) {
-  const key = encryptionKey(c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY);
+  const secret = c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY;
+  const raw = encryptionKey(secret);
+  const version = raw ? "v1" : "v2";
+  const utf8 = new TextEncoder();
+  const key = raw
+    ? await crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
+        "encrypt",
+        "decrypt",
+      ])
+    : await crypto.subtle.deriveKey(
+        {
+          name: "HKDF",
+          hash: "SHA-256",
+          salt: utf8.encode(c.owner),
+          info: utf8.encode("knowledge-card/onedrive/v2"),
+        },
+        await crypto.subtle.importKey(
+          "raw",
+          utf8.encode(secret),
+          "HKDF",
+          false,
+          ["deriveKey"],
+        ),
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"],
+      );
   return {
-    key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, [
-      "encrypt",
-      "decrypt",
-    ]),
+    version,
+    key,
     params: {
       name: "AES-GCM",
       iv,
       additionalData: new TextEncoder().encode(
-        JSON.stringify(["v1", c.owner, label]),
+        JSON.stringify([version, c.owner, label]),
       ),
     },
   };
 }
 async function seal(c: Context, label: string, data: unknown) {
   const iv = crypto.getRandomValues(new Uint8Array(12)),
-    { key, params } = await cipher(c, label, iv);
+    { key, params, version } = await cipher(c, label, iv);
   return [
-    "v1",
+    version,
     base64(iv),
     base64(
       new Uint8Array(
@@ -110,8 +115,9 @@ async function seal(c: Context, label: string, data: unknown) {
 }
 async function open(c: Context, label: string, value: string) {
   const [v, nonce, body] = value.split(".");
-  check(v === "v1", "KEY_CONFIG", 500);
-  const { key, params } = await cipher(c, label, unbase64(nonce));
+
+  const { key, params, version } = await cipher(c, label, unbase64(nonce));
+  check(v === version, "KEY_CONFIG", 500);
   return JSON.parse(
     new TextDecoder().decode(
       await crypto.subtle.decrypt(params, key, unbase64(body)),

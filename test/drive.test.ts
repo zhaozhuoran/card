@@ -7,8 +7,15 @@ test("Graph sessions send aligned fragments without bearer and verify redirected
   const chunk = 320 * 1024 * 10,
     data = new ArrayBuffer(chunk + 19);
   const ranges = [];
+  const folders = [];
   const connection = {
     request: async (path, init) => {
+      if (path.endsWith("/children")) {
+        const entry = JSON.parse(init.body);
+        folders.push(entry.name);
+        assert.equal(entry["@microsoft.graph.conflictBehavior"], "fail");
+        return Response.json({ id: "folder", ...entry }, { status: 201 });
+      }
       if (path.endsWith("createUploadSession")) {
         assert.equal(
           JSON.parse(init.body).item["@microsoft.graph.conflictBehavior"],
@@ -20,7 +27,7 @@ test("Graph sessions send aligned fragments without bearer and verify redirected
         return Response.redirect("https://download.1drv.com/item");
       if (path.endsWith("/file.pdf"))
         return new Response(null, { status: 404 });
-      return Response.json({ id: "folder", name: "folder", folder: {} });
+      return new Response(null, { status: 404 });
     },
   };
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -37,6 +44,7 @@ test("Graph sessions send aligned fragments without bearer and verify redirected
     return new Response(data);
   });
   const file = await putVerified(connection, "示例/Card", "file.pdf", data);
+  assert.deepEqual(folders, ["示例", "Card"]);
   assert.equal(file.item, "archived");
   assert.deepEqual(ranges, [
     `bytes 0-${chunk - 1}/${chunk + 19}`,

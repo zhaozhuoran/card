@@ -134,7 +134,8 @@ test("REST route matrix with isolated storage, outbox and owner boundaries", asy
   const link = (await post("attachments", { id: a.id, attachment_id: u.id }))
     .links[0];
   await call("DELETE", "/v1/card-attachments/" + link.id);
-  await post("card-attachments/" + link.id + "/restore");
+  const restored = await post("card-attachments/" + link.id + "/restore");
+  assert.equal(restored.links[0].deleted_at, null);
   assert.equal((await get(p)).attachments.length, 1);
   await call("DELETE", "/v1/" + p);
   await call(

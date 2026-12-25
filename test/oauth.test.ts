@@ -17,9 +17,24 @@ export async function authorize(t, c) {
     MICROSOFT_CLIENT_SECRET: "example",
   });
   let refresh = 0;
+  let challenge;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.endsWith("/token")) {
       if (init.body.has("refresh_token")) refresh++;
+      if (init.body.get("code") === "code") {
+        const verifier = init.body.get("code_verifier");
+        assert.match(verifier, /^[a-zA-Z0-9_-]{43}$/);
+        challenge = Buffer.from(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(verifier),
+          ),
+        ).toString("base64url");
+        assert.equal(
+          init.body.get("redirect_uri"),
+          c.env.MICROSOFT_REDIRECT_URI,
+        );
+      }
       return Response.json({
         scope: "Files.ReadWrite",
         access_token: "secret-token",
@@ -33,6 +48,7 @@ export async function authorize(t, c) {
   const params = new URL(link.authorization_url).searchParams;
   params.set("code", "code");
   await callback(c, params);
+  assert.equal(challenge, params.get("code_challenge"));
   return { params, count: () => refresh };
 }
 test("PKCE, pending isolation, replay, account binding, refresh lease and disconnect", async (t) => {
@@ -89,6 +105,16 @@ test("R2 is immutable through conflicts, authorization loss, Graph failures and 
   const canonical = rows.find((r) => !r.canonical_id),
     alias = rows.find((r) => r.canonical_id);
   assert.equal(alias.canonical_id, canonical.id);
+  const jobId = await c.env.DB.prepare("SELECT id FROM jobs WHERE entity_id=?")
+    .bind(alias.id)
+    .first("id");
+  await consume(c, jobId);
+  assert.equal(
+    await c.env.DB.prepare("SELECT status FROM jobs WHERE id=?")
+      .bind(jobId)
+      .first("status"),
+    "blocked",
+  );
   await assert.rejects(stage(c, a.id, new ArrayBuffer(8)));
   await assert.rejects(archive(c, canonical.id), /AUTH_REQUIRED/);
   await cleanup(c, canonical.id);
@@ -215,4 +241,28 @@ test("URL-safe keys, malformed keys and confirmation releasing two blocked backu
   await confirm(c, link.session_id);
   c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = "invalid!";
   await assert.rejects(connect(c), /ONEDRIVE_KEY_ENCODING/);
+});
+test("opaque random binding uses a separate envelope through exchange and refresh", async (t) => {
+  const c = await local(t);
+  await authorize(t, c);
+  await disconnect(c);
+  c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = "x".repeat(40);
+  await assert.rejects(connect(c), /KEY_ENCODING/);
+  c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = Buffer.from(
+    Array.from({ length: 30 }, (_, i) => i),
+  ).toString("base64url");
+  const link = await connect(c);
+  const params = new URL(link.authorization_url).searchParams;
+  assert.equal(
+    await c.env.DB.prepare(
+      "select substr(encrypted_pkce_verifier,1,3) v from oauth_sessions where id=?",
+    )
+      .bind(link.session_id)
+      .first("v"),
+    "v2.",
+  );
+  params.set("code", "ok");
+  await callback(c, params);
+  await confirm(c);
+  assert.equal((await access(c)).drive, "drive");
 });

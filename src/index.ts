@@ -1,7 +1,7 @@
 import { requireSchema, migrations } from "./migrations.ts";
 import { probeProvider, providerReady } from "./search.ts";
 import { z } from "zod";
-import { bytes, check, id, sql, type Env, type Context } from "./core.ts";
+import { bytes, check, id, sha, sql, type Env, type Context } from "./core.ts";
 import { attachment, original, stage } from "./attachments.ts";
 import { execute, error, forbid, routes, type Tool } from "./api.ts";
 import { consume, dispatch, maintenance } from "./jobs.ts";
@@ -120,8 +120,9 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
         url.protocol === "https:" &&
           testSecret &&
           /^[0-9a-f]{64}$/.test(testSecret) &&
-          new Set(testSecret).size >= 12 &&
-          matches(token.slice(9), testSecret),
+          /^[0-9a-f]{64}$/.test(token.slice(9)) &&
+          new Set(token.slice(9)).size >= 12 &&
+          matches(await sha(token.slice(9)), testSecret),
         "UNAUTHORIZED",
         401,
       );

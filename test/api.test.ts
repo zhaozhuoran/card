@@ -80,7 +80,7 @@ test("REST and MCP authenticate separately, enforce ownership and preserve batch
   );
 });
 import { uploadLink, validateUpload } from "../src/upload-page.ts";
-import { id } from "../src/core.ts";
+import { id, sha } from "../src/core.ts";
 test("upload grants bind owner, operation, id and expiry", async (t) => {
   Object.assign(crypto.subtle, { timingSafeEqual });
   const env = {
@@ -105,9 +105,9 @@ test("temporary credential only grants the HTTPS catalog without query parameter
   Object.assign(crypto.subtle, { timingSafeEqual });
   const { env } = await local(t);
   env.LIMITER = { limit: async () => ({ success: true }) };
-  const value = Buffer.from(
-    crypto.getRandomValues(new Uint8Array(32)),
-  ).toString("hex");
+  const value = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString(
+    "hex",
+  );
   const call = async (
     key = value,
     path = "https://test/v1/subjects",
@@ -127,7 +127,8 @@ test("temporary credential only grants the HTTPS catalog without query parameter
     env.CARD_E2E_TEST_SECRET = invalid;
     assert.equal(await call(invalid), 401);
   }
-  env.CARD_E2E_TEST_SECRET = value;
+  env.CARD_E2E_TEST_SECRET = await sha(value);
+  assert.equal(await call(env.CARD_E2E_TEST_SECRET), 401);
   assert.equal(await call(""), 401);
   assert.equal(await call(value.split("").reverse().join("")), 401);
   assert.equal(await call(value, "http://test/v1/subjects"), 401);

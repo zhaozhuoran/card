@@ -74,9 +74,8 @@ export async function consume(c: Context, key: string) {
     }
   } catch (e) {
     error = e instanceof Fault ? e.message : "SERVICE_FAILURE";
-    if (error === "ONEDRIVE_AUTH_REQUIRED") status = "blocked";
-    else if (["REFRESH_BUSY", "WAIT_CANONICAL"].includes(error))
-      status = "pending";
+    if (error === "ONEDRIVE_AUTH_REQUIRED" || error === "WAIT_CANONICAL")
+      status = "blocked";
     else
       status =
         ++attempts >= 8 || ["MODIFIED", "MISSING"].includes(error)
@@ -197,6 +196,7 @@ export async function maintenance(c: Context, timestamp: number) {
   await sql(
     c,
     `UPDATE jobs SET status='pending',next_attempt_at=? WHERE status='blocked'
+    AND (last_error!='WAIT_CANONICAL' OR EXISTS(SELECT 1 FROM attachments a JOIN attachments base ON base.id=a.canonical_id WHERE a.id=jobs.entity_id AND base.upload_status='archived'))
     AND EXISTS(SELECT 1 FROM onedrive_connections d WHERE d.status='connected'
     AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.id=jobs.entity_id AND a.onedrive_drive_id!=d.drive_id))`,
     now(),

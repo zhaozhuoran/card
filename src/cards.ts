@@ -294,12 +294,13 @@ export async function change(c: Context, op: Operation, x: Inputs[Operation]) {
         : l.is_deleted;
     if (l.is_deleted !== deleted) {
       l.is_deleted = deleted;
+      l.deleted_at = deleted ? now() : null;
       steps.push(
         sql(
           c,
           "UPDATE card_attachments SET is_deleted=?,deleted_at=? WHERE id=?",
           deleted,
-          deleted ? now() : null,
+          l.deleted_at,
           l.id,
         ),
       );
