@@ -207,6 +207,12 @@ test("URL-safe keys, malformed keys and confirmation releasing two blocked backu
     c.env.MICROSOFT_REDIRECT_URI,
   );
   assert.equal(u.searchParams.get("code_challenge")?.length, 43);
+  c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 255).toString("hex");
+  u.searchParams.set("code", "again");
+  await callback(c, u.searchParams);
+  c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY =
+    "base64:" + Buffer.alloc(32, 255).toString("base64");
+  await confirm(c, link.session_id);
   c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = "invalid!";
   await assert.rejects(connect(c), /ONEDRIVE_KEY_ENCODING/);
 });

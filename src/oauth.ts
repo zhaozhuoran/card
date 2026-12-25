@@ -30,26 +30,53 @@ type Connection = {
   encrypted_tokens: string;
   token_expires_at: string;
 };
-async function cipher(c: Context, label: string, iv: Uint8Array<ArrayBuffer>) {
-  const encoded = c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY?.trim();
-  check(
-    encoded && /^[A-Za-z0-9+/_-]{43}=?$/.test(encoded),
-    "ONEDRIVE_KEY_ENCODING",
-    503,
-  );
-  const normalized = encoded
-    .replaceAll("-", "+")
-    .replaceAll("_", "/")
-    .padEnd(44, "=");
-  const key = unbase64(normalized);
-  if (normalized !== encoded)
+function encryptionKey(value: string) {
+  const encoded = value?.trim().replace(/^(["'])(.*)\1$/, "$2");
+  check(encoded, "ONEDRIVE_KEY_ENCODING", 503);
+  const base = encoded.replace(/^base64(url)?:/i, "").replace(/\s/g, "");
+  if (/^[A-Za-z0-9+/_-]{43}=?$/.test(base)) {
+    const normalized = base
+      .replaceAll("-", "+")
+      .replaceAll("_", "/")
+      .padEnd(44, "=");
+    if (normalized !== value)
+      console.info(
+        JSON.stringify({
+          event: "onedrive_key_normalized",
+          stage:
+            base !== encoded
+              ? "decorated"
+              : /[-_]/.test(base)
+                ? "base64url"
+                : "padding",
+        }),
+      );
+    return unbase64(normalized);
+  }
+  const hex = encoded.replace(/^(hex:|0x)/i, "");
+  if (/^[a-f0-9]{64}$/i.test(hex)) {
     console.info(
-      JSON.stringify({
-        event: "onedrive_key_normalized",
-        stage: /[-_]/.test(encoded) ? "base64url" : "padding",
-      }),
+      JSON.stringify({ event: "onedrive_key_normalized", stage: "hex" }),
     );
-  check(key.length === 32, "KEY_CONFIG", 500);
+    return Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
+  }
+  console.error(
+    JSON.stringify({
+      event: "onedrive_key_invalid",
+      stage:
+        encoded.length < 32
+          ? "short"
+          : encoded.length === 32
+            ? "raw_length"
+            : encoded.length > 44
+              ? "long"
+              : "malformed",
+    }),
+  );
+  throw new Fault("ONEDRIVE_KEY_ENCODING", 503);
+}
+async function cipher(c: Context, label: string, iv: Uint8Array<ArrayBuffer>) {
+  const key = encryptionKey(c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY);
   return {
     key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, [
       "encrypt",
