@@ -240,14 +240,14 @@ test("URL-safe keys, malformed keys and confirmation releasing two blocked backu
     "base64:" + Buffer.alloc(32, 255).toString("base64");
   await confirm(c, link.session_id);
   c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = "invalid!";
-  await assert.rejects(connect(c), /ONEDRIVE_KEY_ENCODING/);
+  await assert.rejects(connect(c), /ONEDRIVE_KEY_STRENGTH/);
 });
 test("opaque random binding uses a separate envelope through exchange and refresh", async (t) => {
   const c = await local(t);
   await authorize(t, c);
   await disconnect(c);
   c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = "x".repeat(40);
-  await assert.rejects(connect(c), /KEY_ENCODING/);
+  await assert.rejects(connect(c), /KEY_STRENGTH/);
   c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = Buffer.from(
     Array.from({ length: 30 }, (_, i) => i),
   ).toString("base64url");
@@ -265,4 +265,23 @@ test("opaque random binding uses a separate envelope through exchange and refres
   await callback(c, params);
   await confirm(c);
   assert.equal((await access(c)).drive, "drive");
+});
+
+test("legacy material requires independent client secret and binds ciphertext to both inputs", async (t) => {
+  const c = await local(t);
+  await authorize(t, c);
+  await disconnect(c);
+  c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY = "0123456789".repeat(4);
+  await assert.rejects(connect(c), /KEY_MATERIAL/);
+  c.env.MICROSOFT_CLIENT_SECRET = Buffer.from(
+    crypto.getRandomValues(new Uint8Array(32)),
+  ).toString("base64");
+  const link = await connect(c);
+  const params = new URL(link.authorization_url).searchParams;
+  params.set("code", "legacy");
+  await callback(c, params);
+  await confirm(c);
+  assert.equal((await access(c)).drive, "drive");
+  c.env.MICROSOFT_CLIENT_SECRET += "changed";
+  await assert.rejects(access(c));
 });

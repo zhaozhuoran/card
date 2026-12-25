@@ -45,21 +45,40 @@ function encryptionKey(value: string) {
   if (/^[a-f0-9]{64}$/i.test(hex)) {
     return Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
   }
-  // Legacy deployments may bind an opaque random secret instead of encoded bytes.
-  // Never truncate or pad it into an AES key. Reject weak shapes and broken prefixes.
-  check(
-    /^[!-~]{32,128}$/.test(value) &&
-      new Set(value).size >= 16 &&
-      !/^(?:hex:|0x|base64(?:url)?:)/i.test(value),
-    "ONEDRIVE_KEY_ENCODING",
-    503,
-  );
   return null;
 }
 async function cipher(c: Context, label: string, iv: Uint8Array<ArrayBuffer>) {
   const secret = c.env.ONEDRIVE_TOKEN_ENCRYPTION_KEY;
   const raw = encryptionKey(secret);
-  const version = raw ? "v1" : "v2";
+  let version = "v1",
+    material = secret;
+  if (!raw) {
+    check(
+      !/^(?:hex:|0x|base64(?:url)?:)/i.test(secret.trim()),
+      "ONEDRIVE_KEY_PREFIX",
+      503,
+    );
+    if (/^[!-~]{32,128}$/.test(secret) && new Set(secret).size >= 16) {
+      version = "v2";
+    } else {
+      // A legacy binding of unknown provenance must not be the only key input.
+      const client = c.env.MICROSOFT_CLIENT_SECRET;
+      check(
+        secret.trim().length >= 32 &&
+          secret.length <= 256 &&
+          new Set(secret.trim()).size >= 8,
+        "ONEDRIVE_KEY_STRENGTH",
+        503,
+      );
+      check(
+        client?.length >= 32 && new Set(client).size >= 16 && client !== secret,
+        "ONEDRIVE_KEY_MATERIAL",
+        503,
+      );
+      version = "v3";
+      material = JSON.stringify([secret, client]);
+    }
+  }
   const utf8 = new TextEncoder();
   const key = raw
     ? await crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
@@ -71,11 +90,11 @@ async function cipher(c: Context, label: string, iv: Uint8Array<ArrayBuffer>) {
           name: "HKDF",
           hash: "SHA-256",
           salt: utf8.encode(c.owner),
-          info: utf8.encode("knowledge-card/onedrive/v2"),
+          info: utf8.encode("knowledge-card/onedrive/" + version),
         },
         await crypto.subtle.importKey(
           "raw",
-          utf8.encode(secret),
+          utf8.encode(material),
           "HKDF",
           false,
           ["deriveKey"],
