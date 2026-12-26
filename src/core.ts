@@ -33,6 +33,7 @@ export type Context = {
   actor: "mcp" | "api" | "system";
   key?: string;
   hash?: string;
+  ingestion?: import("./ingestion.ts").Ingestion;
 };
 export const now = (seconds = 0) =>
   new Date(Date.now() + seconds * 1000).toISOString();

@@ -1,3 +1,4 @@
+import { report, type Ingestion } from "./ingestion.ts";
 import { z } from "zod";
 import {
   all,
@@ -152,6 +153,36 @@ export async function execute<K extends Tool>(
   name: K,
   raw: unknown,
 ) {
+  if (name !== "start_upload") return invoke(c, name, raw);
+  const trace: Ingestion = { stage: "schema", redirects: 0 };
+  try {
+    return await invoke({ ...c, ingestion: trace }, name, raw);
+  } catch (e) {
+    if (e instanceof z.ZodError) {
+      const issue = e.issues[0];
+      const field = issue?.path.at(-1);
+      trace.category =
+        (typeof field === "string" &&
+        [
+          "file",
+          "file_id",
+          "download_url",
+          "filename",
+          "mime_type",
+          "size_bytes",
+          "file_name",
+          "drive_item_id",
+        ].includes(field)
+          ? field
+          : "input") +
+        "_" +
+        issue?.code;
+    }
+    report(c, raw, trace, error(e));
+    throw e;
+  }
+}
+async function invoke<K extends Tool>(c: Context, name: K, raw: unknown) {
   forbid(raw);
   check(Object.hasOwn(schemas, name), "NOT_FOUND", 404);
   c.hash = await sha(
@@ -168,6 +199,7 @@ export async function execute<K extends Tool>(
   const input = schemas[name].parse(raw) as Inputs[K];
   if (name === "onedrive_confirm")
     check(c.actor === "mcp", "MCP_CONFIRMATION_REQUIRED", 403);
+  if (c.ingestion) c.ingestion.stage = "replay";
   const previous = await replay(c);
   if (name === "create_cards") return operations[name](c, input);
   if (previous && name === "start_upload" && "id" in previous) {

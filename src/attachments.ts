@@ -1,3 +1,4 @@
+import { external, reject, type Ingestion } from "./ingestion.ts";
 import {
   audit,
   bytes,
@@ -36,20 +37,41 @@ const formats: Record<string, [string[], number[]]> = {
   "image/webp": [["webp"], [82, 73, 70, 70]],
   "text/plain": [["txt", "md"], []],
 };
-function validate(x: Inputs["start_upload"], data?: ArrayBuffer) {
+function validate(
+  x: Inputs["start_upload"],
+  data?: ArrayBuffer,
+  trace?: Ingestion,
+) {
   const ext = safeName(x.filename).split(".").pop()!.toLowerCase();
   const format = formats[x.mime_type];
   check(Array.isArray(format) && format[0].includes(ext), "UNSUPPORTED_FILE");
   if (data) {
     const b = new Uint8Array(data);
+    const detected =
+      Object.entries(formats).find(
+        ([type, [, signature]]) =>
+          signature.length &&
+          signature.every((v, i) => b[i] === v) &&
+          (type !== "image/webp" ||
+            new TextDecoder().decode(b.slice(8, 12)) === "WEBP"),
+      )?.[0] ??
+      (x.mime_type === "text/plain" &&
+      !b.includes(0) &&
+      !new TextDecoder().decode(b).includes("\uFFFD")
+        ? "text/plain"
+        : "unknown");
+    if (trace) {
+      trace.actual_size = data.byteLength;
+      trace.detected_mime = detected;
+      if (data.byteLength !== x.size_bytes)
+        reject(trace, "size_mismatch", "INVALID_FILE");
+      if (detected !== x.mime_type)
+        reject(trace, "mime_mismatch", "INVALID_FILE");
+    }
     check(
-      data.byteLength === x.size_bytes && format[1].every((v, i) => b[i] === v),
+      data.byteLength === x.size_bytes && detected === x.mime_type,
       "INVALID_FILE",
     );
-    if (x.mime_type === "image/webp")
-      check(new TextDecoder().decode(b.slice(8, 12)) === "WEBP");
-    if (x.mime_type === "text/plain")
-      check(!b.includes(0) && !new TextDecoder().decode(b).includes("\uFFFD"));
   }
 }
 export async function attachment(c: Context, key: string, include = false) {
@@ -62,61 +84,25 @@ export async function attachment(c: Context, key: string, include = false) {
     ).first<Attachment>(),
   );
 }
-async function external(
-  c: Context,
-  url: string,
-  size: number,
-  chatFile = false,
-) {
-  const signal = AbortSignal.timeout(30000);
-  let u = new URL(url);
-  for (let hop = 0; hop <= 2; hop++) {
-    const host = u.hostname;
-    check(
-      u.protocol === "https:" &&
-        !u.port &&
-        !u.username &&
-        !u.password &&
-        /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host) &&
-        (chatFile
-          ? host === "files.oaiusercontent.com" ||
-            /^sdmnt[a-z0-9-]+\.oaiusercontent\.com$/.test(host)
-          : c.env.FILE_HOSTS.split(",").includes(host)),
-      "UNTRUSTED_SOURCE",
-    );
-    const res = await fetch(u, {
-      redirect: chatFile ? "manual" : "error",
-      signal,
-    });
-    if (chatFile && [301, 302, 303, 307, 308].includes(res.status)) {
-      await res.body?.cancel();
-      const location = res.headers.get("location");
-      check(location && hop < 2, "UNTRUSTED_SOURCE");
-      u = new URL(location, u);
-      continue;
-    }
-    const length = res.headers.get("content-length");
-    check(
-      res.status === 200 && (length === null || Number(length) === size),
-      "DOWNLOAD_FAILED",
-      502,
-    );
-    return bytes(res.body, size);
-  }
-  throw new Fault("UNTRUSTED_SOURCE");
-}
 export async function start(c: Context, x: Inputs["start_upload"]) {
+  const trace: Ingestion = c.ingestion ?? { stage: "metadata", redirects: 0 };
+  trace.stage = "metadata";
   validate(x);
   check([x.drive_item_id, x.download_url, x.file].filter(Boolean).length <= 1);
+  trace.stage = "onedrive";
   const drive = x.drive_item_id ? await access(c) : null;
   const data = drive
     ? await download(drive, x.drive_item_id!, x.size_bytes)
     : x.file
-      ? await external(c, x.file.download_url, x.size_bytes, true)
+      ? await external(c, x.file.download_url, x.size_bytes, true, trace)
       : x.download_url
-        ? await external(c, x.download_url, x.size_bytes)
+        ? await external(c, x.download_url, x.size_bytes, false, trace)
         : null;
-  if (data) validate(x, data);
+  if (data) {
+    trace.stage = "validate_bytes";
+    validate(x, data, trace);
+  }
+  trace.stage = "create_attachment";
   const key = id();
   const row = await commit(
     c,
@@ -136,6 +122,7 @@ export async function start(c: Context, x: Inputs["start_upload"]) {
     ],
     { id: key, upload_status: "pending_upload" },
   );
+  trace.stage = "stage";
   if (data) return stage(c, row.id, data);
   return row;
 }

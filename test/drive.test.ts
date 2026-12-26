@@ -87,7 +87,7 @@ test("external imports reject local destinations and do not follow redirects", a
   assert.equal(stub.mock.callCount(), 0);
   await assert.rejects(
     start(c, { ...file, download_url: "https://files.example.com/doc" }),
-    /network interruption/,
+    /DOWNLOAD_FAILED/,
   );
   assert.equal(stub.mock.callCount(), 1);
 });
@@ -152,7 +152,7 @@ test("ChatGPT references reject other origins, mixed sources and invalid origina
       /UNTRUSTED_SOURCE/,
     );
   assert.equal(stub.mock.callCount(), 0);
-  await assert.rejects(start(c, { ...input, file }), /VALIDATION_ERROR/);
+  await assert.rejects(start(c, { ...input, file }), /INVALID_FILE/);
   assert.equal(stub.mock.callCount(), 1);
   const alias = {
     ...file,
