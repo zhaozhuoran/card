@@ -164,7 +164,7 @@ export async function execute<K extends Tool>(
       return { id: row.id, upload_status: row.upload_status };
     if (await c.env.STAGING.head(row.r2_key)) return complete(c, row.id);
     const x = input as Inputs["start_upload"];
-    if (x.drive_item_id || x.download_url) return start(c, x);
+    if (x.drive_item_id || x.download_url || x.file) return start(c, x);
   }
   return previous ?? operations[name](c, input);
 }

@@ -6,7 +6,7 @@ const descriptions: Record<string, string> = {
   onedrive_confirm:
     "Only after the user explicitly approves the pending Microsoft account in ChatGPT. Check onedrive_status first. Select session_id when multiple.",
   start_upload:
-    "Import original bytes using drive_item_id or a supported download_url. Otherwise create an authenticated PUT session. Pending upload means no original is saved yet.",
+    "Pass the original ChatGPT attachment as file when available. Alternatively use drive_item_id or an allowlisted HTTPS download_url. Never put a sandbox path in download_url. Without a source, return a pending PUT session. Pending means no bytes saved.",
   add_attachment: "Link a saved attachment_id to card id.",
   delete_attachment: "Soft-delete a link using its relationship id.",
   restore_attachment: "Restore a link by relationship id.",
@@ -45,6 +45,9 @@ const tools = Object.entries(schemas).map(([name, schema]) => {
     name,
     description: descriptions[name] ?? name.replaceAll("_", " "),
     inputSchema,
+    ...(name === "start_upload"
+      ? { _meta: { "openai/fileParams": ["file"] } }
+      : {}),
     annotations: {
       readOnlyHint: /^(get_|list_|search_|onedrive_status)/.test(name),
       destructiveHint: /^(delete_|onedrive_disconnect)/.test(name),

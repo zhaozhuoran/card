@@ -62,7 +62,12 @@ export async function attachment(c: Context, key: string, include = false) {
     ).first<Attachment>(),
   );
 }
-async function external(c: Context, url: string, size: number) {
+async function external(
+  c: Context,
+  url: string,
+  size: number,
+  chatFile = false,
+) {
   const u = new URL(url);
   check(
     u.protocol === "https:" &&
@@ -70,7 +75,9 @@ async function external(c: Context, url: string, size: number) {
       !u.username &&
       !u.password &&
       /^[a-z0-9.-]+\.[a-z]{2,}$/.test(u.hostname) &&
-      c.env.FILE_HOSTS.split(",").includes(u.hostname),
+      (chatFile
+        ? /^sdmnt[a-z0-9-]+\.oaiusercontent\.com$/.test(u.hostname)
+        : c.env.FILE_HOSTS.split(",").includes(u.hostname)),
     "UNTRUSTED_SOURCE",
   );
   const res = await fetch(u, {
@@ -82,13 +89,15 @@ async function external(c: Context, url: string, size: number) {
 }
 export async function start(c: Context, x: Inputs["start_upload"]) {
   validate(x);
-  check(!(x.drive_item_id && x.download_url));
+  check([x.drive_item_id, x.download_url, x.file].filter(Boolean).length <= 1);
   const drive = x.drive_item_id ? await access(c) : null;
   const data = drive
     ? await download(drive, x.drive_item_id!, x.size_bytes)
-    : x.download_url
-      ? await external(c, x.download_url, x.size_bytes)
-      : null;
+    : x.file
+      ? await external(c, x.file.download_url, x.size_bytes, true)
+      : x.download_url
+        ? await external(c, x.download_url, x.size_bytes)
+        : null;
   if (data) validate(x, data);
   const key = id();
   const row = await commit(
@@ -121,6 +130,7 @@ export async function stage(c: Context, key: string, data: ArrayBuffer) {
   }
   const saved = await c.env.STAGING.put(a.r2_key, data, {
     onlyIf: { etagDoesNotMatch: "*" },
+    sha256: await crypto.subtle.digest("SHA-256", data),
     httpMetadata: { contentType: a.mime_type },
   });
   if (!saved) {

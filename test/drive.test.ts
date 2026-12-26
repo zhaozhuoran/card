@@ -121,3 +121,37 @@ test("personal Graph downloads accept only the exact HTTPS origin and complete b
       /MODIFIED/,
     );
 });
+
+test("ChatGPT references reject other origins, mixed sources and invalid originals before staging", async (t) => {
+  const c = { env: { FILE_HOSTS: "" } };
+  const input = {
+    filename: "scan.webp",
+    mime_type: "image/webp",
+    size_bytes: 12,
+  };
+  const file = {
+    file_id: "file-123",
+    download_url: "https://sdmntprkoreacentral.oaiusercontent.com/data",
+  };
+  const stub = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers, undefined);
+    return new Response("RIFF0000WAVE");
+  });
+  await assert.rejects(
+    start(c, { ...input, file, drive_item_id: "other" }),
+    /VALIDATION_ERROR/,
+  );
+  for (const download_url of [
+    file.download_url.replace(".com/", ".com.evil.com/"),
+    "https://localhost/",
+    "https://sdmntfoo.oaiusercontent.com:123/",
+  ])
+    await assert.rejects(
+      start(c, { ...input, file: { ...file, download_url } }),
+      /UNTRUSTED_SOURCE/,
+    );
+  assert.equal(stub.mock.callCount(), 0);
+  await assert.rejects(start(c, { ...input, file }), /VALIDATION_ERROR/);
+  assert.equal(stub.mock.callCount(), 1);
+});

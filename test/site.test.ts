@@ -36,3 +36,25 @@ test("private adapter discovery and authenticated forwarding", async (t) => {
   assert.match(result.content[0].text, /PHY/);
   assert.doesNotMatch(JSON.stringify(result), /private/);
 });
+
+test("Site advertises a top-level ChatGPT file parameter", async () => {
+  const res = await adapter.fetch(
+    new Request("https://site/mcp", {
+      method: "POST",
+      body: JSON.stringify({ method: "tools/list" }),
+    }),
+    {},
+  );
+  const tool = (await res.json()).result.tools.find(
+    (t) => t.name === "start_upload",
+  );
+  assert.deepEqual(tool._meta["openai/fileParams"], ["file"]);
+  const file = tool.inputSchema.properties.file;
+  assert.deepEqual(file.required.sort(), ["download_url", "file_id"]);
+  assert.deepEqual(Object.keys(file.properties).sort(), [
+    "download_url",
+    "file_id",
+    "file_name",
+    "mime_type",
+  ]);
+});

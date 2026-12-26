@@ -112,6 +112,14 @@ export const upload = z.strictObject({
     .int()
     .positive()
     .max(16 * 1024 * 1024),
+  file: z
+    .strictObject({
+      download_url: z.url({ protocol: /^https$/ }),
+      file_id: z.string().min(1),
+      file_name: z.string().optional(),
+      mime_type: z.string().optional(),
+    })
+    .optional(),
   drive_item_id: short.optional(),
   download_url: z.url({ protocol: /^https$/ }).optional(),
 });

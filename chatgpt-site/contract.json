@@ -1643,7 +1643,7 @@
     },
     {
       "name": "start_upload",
-      "description": "Import original bytes using drive_item_id or a supported download_url. Otherwise create an authenticated PUT session. Pending upload means no original is saved yet.",
+      "description": "Pass the original ChatGPT attachment as file when available. Alternatively use drive_item_id or an allowlisted HTTPS download_url. Never put a sandbox path in download_url. Without a source, return a pending PUT session. Pending means no bytes saved.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1661,6 +1661,30 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 16777216
+          },
+          "file": {
+            "type": "object",
+            "properties": {
+              "download_url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "file_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "file_name": {
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "download_url",
+              "file_id"
+            ],
+            "additionalProperties": false
           },
           "drive_item_id": {
             "type": "string",
@@ -1683,6 +1707,11 @@
           "size_bytes"
         ],
         "additionalProperties": false
+      },
+      "_meta": {
+        "openai/fileParams": [
+          "file"
+        ]
       },
       "annotations": {
         "readOnlyHint": false,

@@ -41,8 +41,6 @@ function trusted(value: string) {
         ".sharepoint.com",
         ".microsoft.com",
       ].some((s) => u.hostname.endsWith(s)));
-  if (!allowed && u.hostname.endsWith(".my.microsoftpersonalcontent.com"))
-    console.warn(JSON.stringify({ event: "graph_host", domain: u.hostname }));
   check(allowed, "GRAPH_HOST", 502);
   return u;
 }
