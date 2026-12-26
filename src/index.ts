@@ -1,3 +1,5 @@
+import { count, measured, flush } from "./meter.ts";
+import { collect } from "./collect.ts";
 import { requireSchema, migrations } from "./migrations.ts";
 import { probeProvider, providerReady } from "./search.ts";
 import { z } from "zod";
@@ -111,7 +113,7 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
       const a = await attachment(c, key);
       check(a.upload_status === "pending_upload", "UPLOAD_CLOSED", 409);
       const data = await stage(c, key, await bytes(req.body, a.size_bytes));
-      ctx.waitUntil(dispatch(c));
+      scheduleDispatch(c, ctx);
       return json({ request_id: request, data });
     }
     const mcp = path === "/v1/mcp" && req.method === "POST";
@@ -160,12 +162,13 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
       params[k] =
         k === "include_deleted"
           ? z.stringbool().parse(v)
-          : ["limit", "expected_revision"].includes(k)
+          : ["limit", "expected_revision", "before_rowid"].includes(k)
             ? Number(v)
             : v;
     }
     forbid(params);
     let data: unknown;
+    let report = false;
     const segments = path.split("/");
     const [, prefix, resource, rid, action] = segments;
     check(prefix === "v1", "NOT_FOUND", 404);
@@ -176,6 +179,7 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
           arguments: z.record(z.string(), z.unknown()),
         })
         .parse(await object(req));
+      report = isInsight(call.name);
       data = await execute(c, call.name as Tool, call.arguments);
     } else if (
       resource === "uploads" &&
@@ -213,13 +217,14 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
       check(name, "NOT_FOUND", 404);
       const body = await object(req);
       check(!dynamic || (!("id" in body) && !("id" in params)));
+      report = isInsight(name);
       data = await execute(c, name, {
         ...params,
         ...body,
         ...(dynamic ? { id: rid } : {}),
       });
     }
-    ctx.waitUntil(dispatch(c));
+    if (!report) scheduleDispatch(c, ctx);
     if (
       data &&
       typeof data === "object" &&
@@ -258,22 +263,64 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
     );
   }
 }
+function isInsight(name: string) {
+  return ["get_statistics", "get_usage", "get_cost"].includes(name);
+}
+function scheduleDispatch(c: Context, ctx: ExecutionContext) {
+  const pending = dispatch(c);
+  c.env.meter?.pending.push(pending);
+  ctx.waitUntil(pending);
+}
 export default {
-  fetch: handle,
+  async fetch(req, env, ctx) {
+    const e = measured(env),
+      start = Date.now();
+    const response = await handle(req, e, ctx);
+    if (e.meter && response.status !== 401 && response.status !== 429) {
+      count(e, "workers_requests");
+      count(e, "workers_errors", +(response.status >= 400));
+      count(e, "workers_ms", Date.now() - start);
+      ctx.waitUntil(flush(e));
+    }
+    return response;
+  },
   async queue(batch, env) {
+    env = measured(env);
     const c = await context(env, "system");
+    const start = Date.now();
+    count(env, "workers_requests");
     for (const msg of batch.messages) {
       try {
+        count(env, "queues_deliveries");
+        count(env, "queues_redeliveries", +(msg.attempts > 1));
         await consume(c, uuid.parse(msg.body));
         msg.ack();
+        count(env, "queues_acks");
       } catch {
+        count(env, "queues_errors");
         msg.retry({ delaySeconds: 60 });
       }
     }
+    count(env, "queues_ms", Date.now() - start);
+    await flush(env);
   },
   async scheduled(event, env) {
+    env = measured(env);
     const c = await context(env, "system");
-    await probeProvider(env);
-    await maintenance(c, event.scheduledTime);
+    count(env, "workers_requests");
+    try {
+      await probeProvider(env);
+      await maintenance(c, event.scheduledTime);
+    } finally {
+      if (env.meter) {
+        env.meter.reporting = true;
+        try {
+          await collect(c, event.scheduledTime);
+        } catch {
+          console.warn("insights_collection_failed");
+        }
+        await flush(env);
+      }
+    }
   },
 } satisfies ExportedHandler<Env, string>;

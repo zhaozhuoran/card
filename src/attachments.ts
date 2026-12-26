@@ -1,3 +1,4 @@
+import { count } from "./meter.ts";
 import { external, reject, type Ingestion } from "./ingestion.ts";
 import {
   audit,
@@ -133,12 +134,14 @@ export async function stage(c: Context, key: string, data: ArrayBuffer) {
     check(a.sha256 === (await sha(data)), "CONTENT_CONFLICT", 409);
     return { id: key, upload_status: a.upload_status };
   }
+  count(c.env, "r2_put");
   const saved = await c.env.STAGING.put(a.r2_key, data, {
     onlyIf: { etagDoesNotMatch: "*" },
     sha256: await crypto.subtle.digest("SHA-256", data),
     httpMetadata: { contentType: a.mime_type },
   });
   if (!saved) {
+    count(c.env, "r2_get");
     const prior = await c.env.STAGING.get(a.r2_key);
     check(
       prior && (await sha(await prior.arrayBuffer())) === (await sha(data)),
@@ -152,6 +155,7 @@ export async function complete(c: Context, key: string) {
   const a = await attachment(c, key);
   if (a.upload_status !== "pending_upload")
     return { id: key, upload_status: a.upload_status };
+  count(c.env, "r2_get");
   const obj = await c.env.STAGING.get(a.r2_key);
   check(obj, "UPLOAD_MISSING", 409);
   const data = await obj.arrayBuffer();
@@ -175,6 +179,7 @@ export async function complete(c: Context, key: string) {
   return { id: key, upload_status: "staged" };
 }
 export async function original(c: Context, a: Attachment) {
+  count(c.env, "r2_get");
   const obj = await c.env.STAGING.get(a.r2_key);
   const data = obj
     ? await obj.arrayBuffer()
@@ -196,9 +201,18 @@ export async function cleanup(c: Context, key: string) {
     a.onedrive_drive_id
   ) {
     // Delayed retries cannot rely on an old successful verification.
-    if (await c.env.STAGING.head(a.r2_key)) {
+    count(c.env, "r2_head");
+    const resident = await c.env.STAGING.head(a.r2_key);
+    if (resident) {
       await verify(c, key);
+      count(c.env, "r2_delete");
       await c.env.STAGING.delete(a.r2_key);
+      count(
+        c.env,
+        "r2_completed_byte_seconds",
+        resident.size *
+          Math.max(0, (Date.now() - resident.uploaded.getTime()) / 1000),
+      );
     }
     await sql(
       c,

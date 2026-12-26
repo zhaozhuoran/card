@@ -21,7 +21,7 @@ test("private adapter discovery and authenticated forwarding", async (t) => {
     );
     return (await res.json()).result;
   };
-  assert.equal((await invoke("tools/list")).tools.length, 24);
+  assert.equal((await invoke("tools/list")).tools.length, 26);
   assert.ok((await invoke("tools/call", "")).isError);
   assert.ok((await invoke("tools/call", "trusted", {})).isError);
   t.mock.method(globalThis, "fetch", async (url, init) => {

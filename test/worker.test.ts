@@ -14,6 +14,7 @@ test("workerd authenticates an upload grant, persists the bytes, and serves the 
     script: bundle.outputFiles[0].text,
     bindings: {
       OWNER_ALLOWLIST: "me",
+      INSIGHTS_ENABLED: "true",
       API_TOKEN: token,
       MICROSOFT_REDIRECT_URI: "https://example.org/oauth/onedrive/callback",
     },

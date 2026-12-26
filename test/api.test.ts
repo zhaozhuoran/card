@@ -53,6 +53,14 @@ test("REST and MCP authenticate separately, enforce ownership and preserve batch
     ).data.length,
     7,
   );
+  for (const name of ["get_statistics", "get_usage", "get_cost"]) {
+    const report = await call(
+      "mcp",
+      { name, arguments: { granularity: "month" } },
+      env.SITES_TOKEN,
+    );
+    assert.equal(report.data.meta.granularity, "month");
+  }
   const batch = { cards: [{ subject: "English" }, { subject: "unknown" }] };
   const result = await call("cards/batch", batch);
   assert.equal(result.data.items[1].error, "INVALID_SUBJECT");

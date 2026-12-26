@@ -1,3 +1,4 @@
+import { count } from "./meter.ts";
 import { z } from "zod";
 import {
   all,
@@ -242,8 +243,9 @@ export async function graphFetch(
   });
 }
 const identity = z.object({ id: z.string().min(1) });
-async function identities(token: string) {
+async function identities(c: Context, token: string) {
   async function get(path: string) {
+    count(c.env, "onedrive_graph_calls");
     const r = await graphFetch(token, path);
     check(r.ok, "ONEDRIVE_AUTH_REQUIRED", 403);
     return identity.parse(await r.json()).id;
@@ -274,7 +276,7 @@ export async function callback(c: Context, params: URLSearchParams) {
     ),
   });
   check(t.refresh_token, "ONEDRIVE_AUTH_REQUIRED");
-  const { account, drive } = await identities(t.access_token);
+  const { account, drive } = await identities(c, t.access_token);
   const result = await sql(
     c,
     "UPDATE oauth_sessions SET status='pending_confirmation',encrypted_pkce_verifier=NULL,encrypted_pending_tokens=?,microsoft_account_id=?,drive_id=?,token_expires_at=? WHERE id=? AND status='exchanging' AND expires_at>?",
@@ -346,7 +348,7 @@ export async function confirm(c: Context, session?: string) {
     t = tokens.parse(
       await open(c, "pending:" + s.id, s.encrypted_pending_tokens),
     );
-  const { account, drive } = await identities(t.access_token);
+  const { account, drive } = await identities(c, t.access_token);
   check(
     account === s.microsoft_account_id && drive === s.drive_id,
     "ACCOUNT_MISMATCH",
@@ -469,6 +471,7 @@ export async function access(c: Context, drive?: string) {
     id: row.id,
     drive: row.drive_id,
     async request(path: string, init?: RequestInit) {
+      count(c.env, "onedrive_graph_calls");
       const r = await graphFetch(t.access_token, path, init);
       if (r.status === 401) {
         await invalidate(c, row.id, row.encrypted_tokens);

@@ -1,3 +1,4 @@
+import { count } from "./meter.ts";
 import { embeddingModel, embeddingDimensions } from "./embedding-config.ts";
 import { z } from "zod";
 import { conditions, document, read, snapshot, summary } from "./cards.ts";
@@ -55,13 +56,12 @@ export async function probeProvider(e: Env) {
     .bind(probeSignature(e), status, Date.now(), report.diagnostic)
     .run();
 }
-async function embedding(c: Context, input: string) {
-  return requestEmbedding(c.env, input);
-}
+
 async function requestEmbedding(
   e: Env,
   input: string,
   report?: { diagnostic: string },
+  purpose: "probe" | "index" | "search" = "probe",
 ) {
   const max = Number(e.EMBEDDING_MAX_BYTES);
   const url = new URL(e.EMBEDDING_BASE_URL.replace(/\/$/, "") + "/embeddings");
@@ -79,56 +79,71 @@ async function requestEmbedding(
   const clipped = new TextDecoder()
     .decode(data.slice(0, max))
     .replace(/\uFFFD$/, "");
-  const res = await fetch(url, {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(15000),
-    headers: {
-      Authorization: "Bearer " + e.EMBEDDING_API_KEY,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: e.EMBEDDING_MODEL,
-      input: clipped,
-      dimensions: embeddingDimensions,
-      encoding_format: "float",
-    }),
-  });
-  if (report) report.diagnostic = "http_" + res.status;
-  check(res.ok, "EMBEDDING_UNAVAILABLE", 503);
-  const payload = JSON.parse(
-    new TextDecoder().decode(await bytes(res.body, 256000)),
-  );
-  if (report) {
-    // Only fixed labels and numeric metadata may cross the provider boundary.
-    const vector = payload?.data?.[0]?.embedding;
-    const model = payload?.model;
-    const label =
-      model === embeddingModel
-        ? "exact"
-        : model === undefined
-          ? "unspecified"
-          : model === nativeModel
-            ? "native"
-            : "other";
-    const code = payload?.error?.code;
-    report.diagnostic = payload?.error
-      ? "provider_error_" + (Number.isInteger(code) ? code : "unknown")
-      : label + "_" + (Array.isArray(vector) ? vector.length : "no_array");
+  const prefix = "embedding_" + purpose + "_";
+  count(e, prefix + "calls");
+  count(e, prefix + "retries", +(purpose === "index" && !!e.meter?.retry));
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        Authorization: "Bearer " + e.EMBEDDING_API_KEY,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: e.EMBEDDING_MODEL,
+        input: clipped,
+        dimensions: embeddingDimensions,
+        encoding_format: "float",
+      }),
+    });
+    if (report) report.diagnostic = "http_" + res.status;
+    check(res.ok, "EMBEDDING_UNAVAILABLE", 503);
+    const payload = JSON.parse(
+      new TextDecoder().decode(await bytes(res.body, 256000)),
+    );
+    if (report) {
+      // Only fixed labels and numeric metadata may cross the provider boundary.
+      const vector = payload?.data?.[0]?.embedding;
+      const model = payload?.model;
+      const label =
+        model === embeddingModel
+          ? "exact"
+          : model === undefined
+            ? "unspecified"
+            : model === nativeModel
+              ? "native"
+              : "other";
+      const code = payload?.error?.code;
+      report.diagnostic = payload?.error
+        ? "provider_error_" + (Number.isInteger(code) ? code : "unknown")
+        : label + "_" + (Array.isArray(vector) ? vector.length : "no_array");
+    }
+    const result = z
+      .object({
+        model: z.enum(responseModels).optional(),
+        data: z
+          .array(
+            z.object({
+              embedding: z.array(z.number()).length(embeddingDimensions),
+            }),
+          )
+          .length(1),
+      })
+      .parse(payload);
+    const tokens =
+      payload?.usage?.prompt_tokens ?? payload?.usage?.input_tokens;
+    if (Number.isSafeInteger(tokens) && tokens >= 0)
+      count(e, prefix + "tokens", tokens);
+    else count(e, prefix + "unknown_tokens");
+    count(e, prefix + "success");
+    count(e, prefix + "vectors", result.data.length);
+    return { values: result.data[0].embedding, truncated: data.length > max };
+  } catch (err) {
+    count(e, prefix + "failures");
+    throw err;
   }
-  const result = z
-    .object({
-      model: z.enum(responseModels).optional(),
-      data: z
-        .array(
-          z.object({
-            embedding: z.array(z.number()).length(embeddingDimensions),
-          }),
-        )
-        .length(1),
-    })
-    .parse(payload);
-  return { values: result.data[0].embedding, truncated: data.length > max };
 }
 export async function indexCard(c: Context, key: string, revision: number) {
   const row = await snapshot(c, key);
@@ -136,12 +151,16 @@ export async function indexCard(c: Context, key: string, revision: number) {
   const index = c.env.INDEX;
   if (row.revision !== revision) {
     // An edit can supersede an accepted mutation between delayed probes.
+    count(c.env, "vectorize_deletes");
     await index.deleteByIds([vector]);
     return;
   }
-  if (row.embedding_revision && row.embedding_revision !== revision)
+  if (row.embedding_revision && row.embedding_revision !== revision) {
+    count(c.env, "vectorize_deletes");
     await index.deleteByIds([key + ":" + row.embedding_revision]);
+  }
   if (row.is_deleted) {
+    count(c.env, "vectorize_deletes");
     await index.deleteByIds([vector]);
     await sql(
       c,
@@ -162,11 +181,15 @@ export async function indexCard(c: Context, key: string, revision: number) {
       revision,
     ).run();
     if (!claim.meta.changes) return;
-    const { values, truncated } = await embedding(
-      c,
+    const { values, truncated } = await requestEmbedding(
+      c.env,
       document(row, row.attachments),
+      undefined,
+      "index",
     );
     const generated = now();
+    count(c.env, "vectorize_upserts");
+    count(c.env, "vectorize_upsert_dimensions", values.length);
     await index.upsert([
       { id: vector, values, metadata: { subject: row.subject, revision } },
     ]);
@@ -181,13 +204,17 @@ export async function indexCard(c: Context, key: string, revision: number) {
       revision,
     ).run();
     if (!saved.meta.changes) {
+      count(c.env, "vectorize_deletes");
       await index.deleteByIds([vector]);
       return;
     }
   }
   // Require the same subject-filtered query path as public search.
+  count(c.env, "vectorize_gets");
   const [stored] = await index.getByIds([vector]);
   if (stored) {
+    count(c.env, "vectorize_verify_queries");
+    count(c.env, "vectorize_query_dimensions", stored.values.length);
     const result = await index.query(stored.values, {
       topK: 50,
       returnMetadata: "none",
@@ -203,8 +230,13 @@ export async function indexCard(c: Context, key: string, revision: number) {
         revision,
         signature,
       ).run();
-      if (!saved.meta.changes && (await snapshot(c, key)).revision !== revision)
+      if (
+        !saved.meta.changes &&
+        (await snapshot(c, key)).revision !== revision
+      ) {
+        count(c.env, "vectorize_deletes");
         await index.deleteByIds([vector]);
+      }
       return;
     }
   }
@@ -213,6 +245,20 @@ export async function indexCard(c: Context, key: string, revision: number) {
 type Hit = { id: string; subject: string; revision: number; rank: number };
 type Scores = { score: number; sources: Record<string, number>; row: Hit };
 export async function searchCards(c: Context, x: Inputs["search_cards"]) {
+  const start = Date.now();
+  count(c.env, "search_requests");
+  try {
+    const result = await performSearch(c, x);
+    count(c.env, "search_degraded", +result.degraded);
+    return result;
+  } catch (err) {
+    count(c.env, "search_errors");
+    throw err;
+  } finally {
+    count(c.env, "search_ms", Date.now() - start);
+  }
+}
+async function performSearch(c: Context, x: Inputs["search_cards"]) {
   const { args, where } = conditions(x),
     q = x.query.normalize("NFKC").toLowerCase();
   const scores = new Map<string, Scores>();
@@ -239,7 +285,15 @@ export async function searchCards(c: Context, x: Inputs["search_cards"]) {
       ).first<string>("embedding_status");
       semantic_status =
         pending === "failed" ? "incomplete" : pending ? "indexing" : "ready";
-      const { values } = await embedding(c, x.query);
+      const { values } = await requestEmbedding(
+        c.env,
+        x.query,
+        undefined,
+        "search",
+      );
+      count(c.env, "vectorize_search_queries");
+      count(c.env, "search_query_dimensions", values.length);
+      count(c.env, "vectorize_query_dimensions", values.length);
       const matches = await c.env.INDEX.query(values, {
         topK: 50,
         returnMetadata: "none",

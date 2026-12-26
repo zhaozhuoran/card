@@ -161,6 +161,27 @@ export const upload = z.strictObject({
   drive_item_id: short.optional(),
   download_url: z.url({ protocol: /^https$/ }).optional(),
 });
+const period = {
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  granularity: z.enum(["day", "month", "total"]).optional(),
+};
+const resource = z.strictObject({
+  ...period,
+  service: z
+    .enum([
+      "workers",
+      "queues",
+      "search",
+      "d1",
+      "r2",
+      "onedrive",
+      "embedding",
+      "vectorize",
+      "insights",
+    ])
+    .optional(),
+});
 export const schemas = {
   create_card: create,
   create_cards: z.strictObject({
@@ -184,7 +205,12 @@ export const schemas = {
     include_deleted,
   }),
   list_cards: z.strictObject({ ...filters, ...page }),
-  get_statistics: filter,
+  get_statistics: filter.extend({
+    ...period,
+    before_rowid: z.int().positive().optional(),
+  }),
+  get_usage: resource,
+  get_cost: resource,
   search_cards: search,
   get_subjects: z.strictObject({}),
   add_attachment: z.strictObject({ ...edit, ...link.shape }),

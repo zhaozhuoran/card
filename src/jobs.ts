@@ -1,3 +1,4 @@
+import { count } from "./meter.ts";
 import { all, audit, Fault, id, job, now, sql, type Context } from "./core.ts";
 import { archive, complete, verify, cleanup } from "./attachments.ts";
 import { backup } from "./backup.ts";
@@ -32,6 +33,7 @@ export async function dispatch(c: Context) {
           "UPDATE attachments SET upload_status='queued' WHERE id=? AND upload_status IN ('staged','failed','blocked')",
           row.entity_id,
         ).run();
+      count(c.env, "queues_sends");
       await (row.type === "embed" ? c.env.EMBEDDINGS : c.env.ATTACHMENTS).send(
         row.id,
       );
@@ -66,10 +68,12 @@ export async function consume(c: Context, key: string) {
         await verify(c, row.entity_id);
         break;
       case "embed":
+        if (c.env.meter) c.env.meter.retry = row.attempts > 0;
         await indexCard(c, row.entity_id, row.revision);
         break;
       case "backup":
         await backup(c);
+        count(c.env, "onedrive_backups");
         break;
     }
   } catch (e) {
@@ -82,6 +86,11 @@ export async function consume(c: Context, key: string) {
           ? "failed"
           : "pending";
   }
+  if (error) {
+    count(c.env, "queues_job_errors");
+    if (row.type === "backup") count(c.env, "onedrive_backup_errors");
+  }
+  if (status === "pending") count(c.env, "queues_retries");
   const waiting = error === "VECTOR_PENDING" && status === "pending";
   const delay = Math.min(120, 2 ** attempts);
   const retryAt = waiting
@@ -130,6 +139,7 @@ export async function consume(c: Context, key: string) {
   );
   await c.env.DB.batch(steps);
   // D1 remains the recovery path if delayed delivery fails.
+  if (waiting || status === "failed") count(c.env, "queues_sends");
   if (waiting) await c.env.EMBEDDINGS.send(key, { delaySeconds: delay });
   if (status === "failed") {
     console.error(JSON.stringify({ event: "job_failed", key, error }));

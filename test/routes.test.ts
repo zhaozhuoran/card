@@ -9,6 +9,7 @@ import { routes } from "../src/api.ts";
 test("REST route matrix with isolated storage, outbox and owner boundaries", async (t) => {
   Object.assign(crypto.subtle, { timingSafeEqual });
   const { env } = await local(t);
+  env.INSIGHTS_ENABLED = "true";
   Object.assign(env, {
     OWNER_ALLOWLIST: "me",
     API_TOKEN: "a".repeat(40),
@@ -60,7 +61,7 @@ test("REST route matrix with isolated storage, outbox and owner boundaries", asy
   const post = (path, body = {}, status = 200) =>
     call("POST", "/v1/" + path, body, status);
   const get = (path) => call("GET", "/v1/" + path);
-  assert.equal((await call("GET", "/health")).schema, 7);
+  assert.equal((await call("GET", "/health")).schema, 8);
   assert.match(await call("GET", "/upload"), /X-Card-Upload/);
   await call("GET", "/oauth/onedrive/callback?code=x&state=x", undefined, 400);
   assert.equal((await get("subjects")).length, 7);
@@ -87,6 +88,8 @@ test("REST route matrix with isolated storage, outbox and owner boundaries", asy
   );
   assert.equal((await get("cards?limit=1")).items.length, 1);
   assert.equal((await get("statistics")).groups[0].cards, 2);
+  await get("usage");
+  await get("cost");
   assert.equal(
     (await post("search", { mode: "fulltext", query: "orbit" })).items.length,
     2,

@@ -22,6 +22,8 @@ enabled = false
 crons = ["*/5 * * * *"]
 
 [vars]
+INSIGHTS_ENABLED = "true"
+INSIGHTS_DAILY_USD = "1"
 MICROSOFT_REDIRECT_URI = "https://card.example.com/oauth/onedrive/callback"
 ONEDRIVE_ROOT_PATH = "/示例/Card"
 EMBEDDING_BASE_URL = "https://provider.example.com/v1"

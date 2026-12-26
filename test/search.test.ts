@@ -1,3 +1,4 @@
+import { measured } from "../src/meter.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { local } from "./local.ts";
@@ -11,6 +12,7 @@ import {
 } from "../src/search.ts";
 test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallback", async (t) => {
   const c = await local(t);
+  c.env = measured({ ...c.env, INSIGHTS_ENABLED: "true" });
   let vectors = [];
   Object.assign(c.env, {
     INDEX_VERSION: "v1",
@@ -34,6 +36,7 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
     assert.equal(body.dimensions, 1536);
     return Response.json({
       model: "google/gemini-embedding-2",
+      usage: { prompt_tokens: 42 },
       data: [{ embedding: Array(1536).fill(0.01) }],
     });
   });
@@ -48,6 +51,13 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
   );
   await indexCard(c, a.id, 1);
   assert.equal(vectors[0].values.length, 1536);
+  assert.equal(c.env.meter.counts.vectorize_deletes, undefined);
+  assert.equal(c.env.meter.counts.embedding_probe_calls, 1);
+  assert.equal(c.env.meter.counts.embedding_index_tokens, 42);
+  assert.equal(
+    c.env.meter.counts.vectorize_upsert_dimensions,
+    vectors[0].values.length,
+  );
   const search = (mode, query = "动量守恒", args = {}) =>
     searchCards(c, schemas.search_cards.parse({ query, mode, ...args }));
   for (const mode of ["fulltext", "keyword", "semantic", "hybrid"])
@@ -71,6 +81,7 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
     async () => new Response(null, { status: 503 }),
   );
   assert.equal((await search("semantic")).degraded, true);
+  assert.equal(c.env.meter.counts.embedding_search_failures, 1);
   await change(c, "delete_card", { id: a.id });
   assert.equal((await search("hybrid")).items.length, 0);
   assert.equal(

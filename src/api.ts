@@ -1,3 +1,5 @@
+import { insights } from "./insights.ts";
+import { count } from "./meter.ts";
 import { report, type Ingestion } from "./ingestion.ts";
 import { z } from "zod";
 import {
@@ -12,7 +14,7 @@ import {
   type Context,
 } from "./core.ts";
 import { InvalidSubject, catalog, schemas, type Inputs } from "./schema.ts";
-import { change, create, list, read, stats } from "./cards.ts";
+import { change, create, list, read } from "./cards.ts";
 import { searchCards } from "./search.ts";
 import { attachment, complete, start, stage } from "./attachments.ts";
 import { confirm, connect, disconnect, status } from "./oauth.ts";
@@ -131,7 +133,9 @@ const operations: {
   },
   list_cards: list,
   search_cards: searchCards,
-  get_statistics: stats,
+  get_statistics: (c, x) => insights(c, "statistics", x),
+  get_usage: (c, x) => insights(c, "usage", x),
+  get_cost: (c, x) => insights(c, "cost", x),
   get_subjects: async () => catalog,
   add_attachment: (c, x) => change(c, "add_attachment", x),
   delete_attachment: (c, x) => change(c, "delete_attachment", x),
@@ -206,6 +210,7 @@ async function invoke<K extends Tool>(c: Context, name: K, raw: unknown) {
     const row = await attachment(c, String(previous.id));
     if (row.upload_status !== "pending_upload")
       return { id: row.id, upload_status: row.upload_status };
+    count(c.env, "r2_head");
     if (await c.env.STAGING.head(row.r2_key)) return complete(c, row.id);
     const x = input as Inputs["start_upload"];
     if (x.drive_item_id || x.download_url || x.file) return start(c, x);
@@ -227,6 +232,8 @@ export const routes: Record<string, Tool> = {
   "DELETE card-attachments/:id": "delete_attachment",
   "POST card-attachments/:id/restore": "restore_attachment",
   "GET statistics": "get_statistics",
+  "GET usage": "get_usage",
+  "GET cost": "get_cost",
   "GET subjects": "get_subjects",
   "POST jobs/retry": "retry_failed_jobs",
   "POST onedrive/connect": "onedrive_connect",

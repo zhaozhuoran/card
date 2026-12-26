@@ -1260,7 +1260,7 @@
     },
     {
       "name": "get_statistics",
-      "description": "Aggregate all matching cards. Use complete date ranges for weekly reports. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
+      "description": "Card Insights. Reads are deliveries, not reviews. Follow next_before_rowid for all legacy score and keyword pages. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1351,6 +1351,131 @@
           "include_deleted": {
             "default": false,
             "type": "boolean"
+          },
+          "from": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "granularity": {
+            "type": "string",
+            "enum": [
+              "day",
+              "month",
+              "total"
+            ]
+          },
+          "before_rowid": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Unique operation ID. Reuse only for retries of the same request.",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "get_usage",
+      "description": "Measured operations and latest resource snapshots. Missing metrics are unknown.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "granularity": {
+            "type": "string",
+            "enum": [
+              "day",
+              "month",
+              "total"
+            ]
+          },
+          "service": {
+            "type": "string",
+            "enum": [
+              "workers",
+              "queues",
+              "search",
+              "d1",
+              "r2",
+              "onedrive",
+              "embedding",
+              "vectorize",
+              "insights"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Unique operation ID. Reuse only for retries of the same request.",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "get_cost",
+      "description": "Partial theoretical USD estimates, not invoices. Shared allowances are unknown.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "granularity": {
+            "type": "string",
+            "enum": [
+              "day",
+              "month",
+              "total"
+            ]
+          },
+          "service": {
+            "type": "string",
+            "enum": [
+              "workers",
+              "queues",
+              "search",
+              "d1",
+              "r2",
+              "onedrive",
+              "embedding",
+              "vectorize",
+              "insights"
+            ]
           },
           "request_id": {
             "type": "string",

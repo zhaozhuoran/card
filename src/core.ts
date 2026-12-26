@@ -1,4 +1,7 @@
 export interface Env {
+  INSIGHTS_ENABLED?: string;
+  INSIGHTS_DAILY_USD?: string;
+  meter?: import("./meter.ts").Meter;
   DB: D1Database;
   STAGING: R2Bucket;
   ATTACHMENTS: Queue<string>;

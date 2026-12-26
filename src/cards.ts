@@ -452,7 +452,25 @@ const canonicalSql =
   " ELSE c.subject END";
 export async function stats(c: Context, x: Inputs["get_statistics"]) {
   const { where, args } = conditions(x);
-  const query = (s: string) => sql(c, s.replace("@", where), ...args);
+  const ceiling = x.before_rowid ?? Number.MAX_SAFE_INTEGER;
+  const ids = await all<{ seq: number }>(
+    sql(
+      c,
+      "SELECT rowid seq FROM cards WHERE rowid<? ORDER BY rowid DESC LIMIT 129",
+      ceiling,
+    ),
+  );
+  const floor = ids[127]?.seq ?? 0;
+  const query = (s: string) =>
+    sql(
+      c,
+      s
+        .replace("cards c", "cards c NOT INDEXED")
+        .replace("@", "c.rowid>=? AND c.rowid<? AND " + where),
+      floor,
+      ceiling,
+      ...args,
+    );
   const [groups, parts, errors, keywords] = await c.env.DB.batch([
     query(
       `SELECT ${canonicalSql} AS subject,count(*) AS cards,count(score) AS known,sum(score) AS points,sum(CASE WHEN max_score IS NOT NULL THEN score END) AS paired_points,sum(CASE WHEN score IS NOT NULL THEN max_score END) AS possible FROM cards c WHERE @ GROUP BY ${canonicalSql}`,
@@ -467,6 +485,7 @@ export async function stats(c: Context, x: Inputs["get_statistics"]) {
     ),
   ]);
   return {
+    next_before_rowid: ids.length > 128 ? floor : null,
     groups: groups.results,
     lost_parts: parts.results,
     errors: errors.results,
