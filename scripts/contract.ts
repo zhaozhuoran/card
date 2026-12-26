@@ -6,7 +6,7 @@ const descriptions: Record<string, string> = {
   onedrive_confirm:
     "Only after the user explicitly approves the pending Microsoft account in ChatGPT. Check onedrive_status first. Select session_id when multiple.",
   start_upload:
-    "Pass the original ChatGPT attachment as file when available. Alternatively use drive_item_id or an allowlisted HTTPS download_url. Never put a sandbox path in download_url. Without a source, return a pending PUT session. Pending means no bytes saved.",
+    "Pass a freshly uploaded original ChatGPT attachment as file when available. Alternatively use drive_item_id or an allowlisted HTTPS download_url. Never put a sandbox path in download_url. Without a source, return a pending PUT session. Pending means no bytes saved.",
   add_attachment: "Link a saved attachment_id to card id.",
   delete_attachment: "Soft-delete a link using its relationship id.",
   restore_attachment: "Restore a link by relationship id.",
@@ -17,7 +17,7 @@ const descriptions: Record<string, string> = {
   create_cards:
     "Save complete cards with optional shared attachments. Inspect per-item errors.",
   search_cards:
-    "Rank by hybrid search by default. Use list_cards for exhaustive pagination.",
+    "Rank by hybrid search by default. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination.",
   delete_card: "Soft-delete a card while retaining its history and evidence.",
 };
 const tools = Object.entries(schemas).map(([name, schema]) => {

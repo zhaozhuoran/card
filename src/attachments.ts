@@ -68,24 +68,42 @@ async function external(
   size: number,
   chatFile = false,
 ) {
-  const u = new URL(url);
-  check(
-    u.protocol === "https:" &&
-      !u.port &&
-      !u.username &&
-      !u.password &&
-      /^[a-z0-9.-]+\.[a-z]{2,}$/.test(u.hostname) &&
-      (chatFile
-        ? /^sdmnt[a-z0-9-]+\.oaiusercontent\.com$/.test(u.hostname)
-        : c.env.FILE_HOSTS.split(",").includes(u.hostname)),
-    "UNTRUSTED_SOURCE",
-  );
-  const res = await fetch(u, {
-    redirect: "error",
-    signal: AbortSignal.timeout(30000),
-  });
-  check(res.ok, "DOWNLOAD_FAILED", 502);
-  return bytes(res.body, size);
+  const signal = AbortSignal.timeout(30000);
+  let u = new URL(url);
+  for (let hop = 0; hop <= 2; hop++) {
+    const host = u.hostname;
+    check(
+      u.protocol === "https:" &&
+        !u.port &&
+        !u.username &&
+        !u.password &&
+        /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host) &&
+        (chatFile
+          ? host === "files.oaiusercontent.com" ||
+            /^sdmnt[a-z0-9-]+\.oaiusercontent\.com$/.test(host)
+          : c.env.FILE_HOSTS.split(",").includes(host)),
+      "UNTRUSTED_SOURCE",
+    );
+    const res = await fetch(u, {
+      redirect: chatFile ? "manual" : "error",
+      signal,
+    });
+    if (chatFile && [301, 302, 303, 307, 308].includes(res.status)) {
+      await res.body?.cancel();
+      const location = res.headers.get("location");
+      check(location && hop < 2, "UNTRUSTED_SOURCE");
+      u = new URL(location, u);
+      continue;
+    }
+    const length = res.headers.get("content-length");
+    check(
+      res.status === 200 && (length === null || Number(length) === size),
+      "DOWNLOAD_FAILED",
+      502,
+    );
+    return bytes(res.body, size);
+  }
+  throw new Fault("UNTRUSTED_SOURCE");
 }
 export async function start(c: Context, x: Inputs["start_upload"]) {
   validate(x);

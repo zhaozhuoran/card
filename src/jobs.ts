@@ -82,9 +82,11 @@ export async function consume(c: Context, key: string) {
           ? "failed"
           : "pending";
   }
-  const retryAt = now(
-    Math.min(21600, 30 * 2 ** attempts) * (1 + Math.random()),
-  );
+  const waiting = error === "VECTOR_PENDING" && status === "pending";
+  const delay = Math.min(120, 2 ** attempts);
+  const retryAt = waiting
+    ? now(delay)
+    : now(Math.min(21600, 30 * 2 ** attempts) * (1 + Math.random()));
   const steps = [
     sql(
       c,
@@ -102,11 +104,12 @@ export async function consume(c: Context, key: string) {
         row.entity_id,
       ),
     );
-  if (error && row.type === "embed")
+  if (error && !waiting && row.type === "embed")
     steps.push(
       sql(
         c,
-        "UPDATE cards SET embedding_status='failed' WHERE id=? AND revision=?",
+        "UPDATE cards SET embedding_status='failed',vector_submitted_at=CASE WHEN ? THEN NULL ELSE vector_submitted_at END WHERE id=? AND revision=?",
+        +(status === "failed"),
         row.entity_id,
         row.revision,
       ),
@@ -126,6 +129,8 @@ export async function consume(c: Context, key: string) {
     audit(c, "job_" + status, "job", key, { error, attempts }),
   );
   await c.env.DB.batch(steps);
+  // D1 remains the recovery path if delayed delivery fails.
+  if (waiting) await c.env.EMBEDDINGS.send(key, { delaySeconds: delay });
   if (status === "failed") {
     console.error(JSON.stringify({ event: "job_failed", key, error }));
     await (

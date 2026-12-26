@@ -60,7 +60,7 @@ test("REST route matrix with isolated storage, outbox and owner boundaries", asy
   const post = (path, body = {}, status = 200) =>
     call("POST", "/v1/" + path, body, status);
   const get = (path) => call("GET", "/v1/" + path);
-  assert.equal((await call("GET", "/health")).schema, 5);
+  assert.equal((await call("GET", "/health")).schema, 6);
   assert.match(await call("GET", "/upload"), /X-Card-Upload/);
   await call("GET", "/oauth/onedrive/callback?code=x&state=x", undefined, 400);
   assert.equal((await get("subjects")).length, 6);

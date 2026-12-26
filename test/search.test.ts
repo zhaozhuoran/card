@@ -20,6 +20,7 @@ test("keyword, trigram, RRF, truncation, stale vectors, soft deletes and fallbac
     EMBEDDING_DIMENSIONS: "1536",
     INDEX: {
       upsert: async (rows) => vectors.push(...rows),
+      getByIds: async ([id]) => vectors.filter((r) => r.id === id),
       deleteByIds: async () => {},
       query: async () => ({
         matches: vectors.map((r) => ({ ...r, score: 0.9 })),
@@ -148,4 +149,71 @@ test("reject incompatible vectors and settings before Vectorize access", async (
   assert.equal(provider.mock.callCount(), 9);
   assert.equal(query.mock.callCount(), 0);
   assert.equal(upsert.mock.callCount(), 0);
+});
+
+test("visibility retries reuse the submitted vector and distinguish empty results", async (t) => {
+  const c = await local(t);
+  let stored,
+    visible = false;
+  const sent = [];
+  const { dispatch, consume } = await import("../src/jobs.ts");
+  Object.assign(c.env, {
+    EMBEDDING_MODEL: "google/gemini-embedding-2",
+    EMBEDDING_DIMENSIONS: "1536",
+    EMBEDDING_BASE_URL: "https://example.org",
+    EMBEDDING_MAX_BYTES: "8000",
+    INDEX_VERSION: "v1",
+    INDEX: {
+      upsert: t.mock.fn(async ([row]) => {
+        stored = row;
+      }),
+      getByIds: async () => [stored],
+      query: async () => ({
+        matches: visible ? [{ id: stored.id, score: 1 }] : [],
+      }),
+      deleteByIds: t.mock.fn(),
+    },
+    EMBEDDINGS: { send: async (id, opts) => sent.push([id, opts]) },
+  });
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: [{ embedding: Array(1536).fill(1) }] }),
+  );
+  await probeProvider(c.env);
+  const a = await create(
+    c,
+    schemas.create_card.parse({
+      subject: "BIO",
+      question: "光合作用",
+      source_group_id: "photo",
+    }),
+  );
+  await dispatch(c);
+  const key = sent[0][0];
+  await consume(c, key);
+  assert.deepEqual(sent[1], [key, { delaySeconds: 2 }]);
+  const row = await snapshot(c, a.id);
+  assert.ok(row.vector_submitted_at);
+  assert.equal(row.embedding_revision, null);
+  const search = (group) =>
+    searchCards(
+      c,
+      schemas.search_cards.parse({ query: "光合作用", source_group_id: group }),
+    );
+  const early = await search("photo");
+  assert.equal(early.semantic_status, "indexing");
+  assert.equal(early.items[0].card.indexing_status, "indexing");
+  assert.equal(early.items[0].sources.semantic, undefined);
+  const empty = await search("other");
+  assert.equal(empty.semantic_status, "ready");
+  assert.equal(empty.degraded, false);
+  assert.deepEqual(empty.items, []);
+  visible = true;
+  await c.env.DB.prepare("UPDATE jobs SET next_attempt_at='2000'").run();
+  await consume(c, key);
+  assert.equal(c.env.INDEX.upsert.mock.callCount(), 1);
+  const ready = await search("photo");
+  assert.equal(ready.semantic_status, "ready");
+  assert.equal(ready.items[0].sources.semantic, 1);
+  assert.equal(ready.items[0].card.embedding_revision, 1);
+  assert.ok(ready.items[0].card.vector_visible_at);
 });

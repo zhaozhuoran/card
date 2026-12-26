@@ -77,6 +77,9 @@ export async function restore(dir: string) {
           embedding_status: "pending",
           embedding_revision: null,
           embedding_version: null,
+          embedding_generated_at: null,
+          vector_submitted_at: null,
+          vector_visible_at: null,
         });
       if (
         p.table === "jobs" &&

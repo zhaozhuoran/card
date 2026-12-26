@@ -134,7 +134,7 @@ test("ChatGPT references reject other origins, mixed sources and invalid origina
     download_url: "https://sdmntprkoreacentral.oaiusercontent.com/data",
   };
   const stub = t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.equal(init.redirect, "error");
+    assert.equal(init.redirect, "manual");
     assert.equal(init.headers, undefined);
     return new Response("RIFF0000WAVE");
   });
@@ -154,4 +154,34 @@ test("ChatGPT references reject other origins, mixed sources and invalid origina
   assert.equal(stub.mock.callCount(), 0);
   await assert.rejects(start(c, { ...input, file }), /VALIDATION_ERROR/);
   assert.equal(stub.mock.callCount(), 1);
+  const alias = {
+    ...file,
+    download_url: "https://files.oaiusercontent.com/data",
+  };
+  for (const location of [
+    "https://169.254.169.254/latest",
+    "https://[::1]/",
+    "https://127.1/",
+    "https://files.oaiusercontent.com.evil.com",
+    "https://user@files.oaiusercontent.com",
+    "http://files.oaiusercontent.com/",
+  ]) {
+    stub.mock.mockImplementation(async () => Response.redirect(location));
+    const n = stub.mock.callCount();
+    await assert.rejects(
+      start(c, { ...input, file: alias }),
+      /UNTRUSTED_SOURCE/,
+    );
+    assert.equal(stub.mock.callCount(), n + 1);
+  }
+  await assert.rejects(
+    start(c, { ...input, download_url: alias.download_url }),
+    /UNTRUSTED_SOURCE/,
+  );
+  stub.mock.mockImplementation(async () =>
+    Response.redirect(file.download_url),
+  );
+  const n = stub.mock.callCount();
+  await assert.rejects(start(c, { ...input, file: alias }), /UNTRUSTED_SOURCE/);
+  assert.equal(stub.mock.callCount(), n + 3);
 });

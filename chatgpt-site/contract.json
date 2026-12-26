@@ -1322,7 +1322,7 @@
     },
     {
       "name": "search_cards",
-      "description": "Rank by hybrid search by default. Use list_cards for exhaustive pagination.",
+      "description": "Rank by hybrid search by default. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1643,7 +1643,7 @@
     },
     {
       "name": "start_upload",
-      "description": "Pass the original ChatGPT attachment as file when available. Alternatively use drive_item_id or an allowlisted HTTPS download_url. Never put a sandbox path in download_url. Without a source, return a pending PUT session. Pending means no bytes saved.",
+      "description": "Pass a freshly uploaded original ChatGPT attachment as file when available. Alternatively use drive_item_id or an allowlisted HTTPS download_url. Never put a sandbox path in download_url. Without a source, return a pending PUT session. Pending means no bytes saved.",
       "inputSchema": {
         "type": "object",
         "properties": {

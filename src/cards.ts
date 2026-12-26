@@ -25,6 +25,7 @@ type Card = Content & {
   embedding_status: string;
   embedding_revision: number | null;
   embedding_version: string | null;
+  vector_submitted_at: string | null;
   read_count: number;
   last_read_at: string | null;
 };
@@ -312,7 +313,7 @@ export async function change(c: Context, op: Operation, x: Inputs[Operation]) {
   steps.push(
     sql(
       c,
-      `UPDATE cards SET ${columns.map((k) => k + "=?").join()},updated_at=?,content_hash=?,revision=?,embedding_status='pending',is_deleted=?,deleted_at=? WHERE id=? AND revision=?`,
+      `UPDATE cards SET ${columns.map((k) => k + "=?").join()},updated_at=?,content_hash=?,revision=?,embedding_status='pending',embedding_generated_at=NULL,vector_submitted_at=NULL,vector_visible_at=NULL,is_deleted=?,deleted_at=? WHERE id=? AND revision=?`,
       ...values(data),
       now(),
       await hash(data.question),
@@ -333,6 +334,10 @@ export async function change(c: Context, op: Operation, x: Inputs[Operation]) {
     links: links.filter((l) => !l.is_deleted && !deleted),
   });
 }
+const indexing = `CASE WHEN is_deleted=1 THEN 'deleted'
+  WHEN embedding_status='processing' AND vector_submitted_at IS NOT NULL THEN 'indexing'
+  WHEN embedding_status='processing' THEN 'generating'
+  ELSE embedding_status END AS indexing_status`;
 export async function read(
   c: Context,
   ids: string[],
@@ -361,7 +366,7 @@ export async function read(
   );
   const result = await c.env.DB.batch([
     ...steps,
-    sql(c, `SELECT * FROM cards WHERE ${where}`, ...keys, +include),
+    sql(c, `SELECT *,${indexing} FROM cards WHERE ${where}`, ...keys, +include),
     sql(
       c,
       `SELECT l.*,a.filename,a.mime_type,a.size_bytes,a.sha256,a.upload_status,a.integrity_status,a.onedrive_path,a.onedrive_item_id,a.onedrive_drive_id,a.archived_at,a.last_verified_at FROM card_attachments l JOIN attachments a ON l.attachment_id=a.id JOIN cards c ON c.id=l.card_id WHERE l.card_id IN (${params}) AND c.is_deleted=0 AND a.is_deleted=0 AND l.is_deleted=0 ORDER BY l.sort_order`,
@@ -407,8 +412,7 @@ export function conditions(x: Inputs["get_statistics"]) {
     }
   return { where: parts.join(" AND "), args };
 }
-export const summary =
-  "c.id,c.subject,c.type,c.title,c.revision,c.created_at,c.occurred_at,c.is_deleted,c.embedding_status,c.score,c.max_score";
+export const summary = `c.id,c.subject,c.type,c.title,c.revision,c.created_at,c.occurred_at,c.is_deleted,c.embedding_status,c.embedding_revision,c.embedding_generated_at,c.vector_submitted_at,c.vector_visible_at,c.score,c.max_score,${indexing}`;
 export async function list(c: Context, x: Inputs["list_cards"]) {
   const { where, args } = conditions(x);
   const rows = await all<{ id: string; subject: string }>(

@@ -1,7 +1,7 @@
 import { embeddingModel, embeddingDimensions } from "./embedding-config.ts";
 import { z } from "zod";
 import { conditions, document, read, snapshot, summary } from "./cards.ts";
-import { all, bytes, check, sql, type Context, type Env } from "./core.ts";
+import { all, bytes, check, now, sql, type Context, type Env } from "./core.ts";
 import { subject, type Inputs } from "./schema.ts";
 export function version(c: Context) {
   const e = c.env;
@@ -132,43 +132,83 @@ async function requestEmbedding(
 }
 export async function indexCard(c: Context, key: string, revision: number) {
   const row = await snapshot(c, key);
-  if (row.revision !== revision) return;
   const vector = key + ":" + revision;
-  if (!row.is_deleted) {
-    await sql(
-      c,
-      "UPDATE cards SET embedding_status='processing' WHERE id=? AND revision=?",
-      key,
-      revision,
-    ).run();
-    const { values, truncated } = await embedding(
-      c,
-      document(row, row.attachments),
-    );
-    await c.env.INDEX.upsert([
-      { id: vector, values, metadata: { subject: row.subject, revision } },
-    ]);
-    const result = await sql(
-      c,
-      "UPDATE cards SET embedding_status='ready',embedding_revision=?,embedding_version=?,truncated=? WHERE id=? AND revision=? AND is_deleted=0",
-      revision,
-      version(c),
-      +truncated,
-      key,
-      revision,
-    ).run();
-    if (!result.meta.changes) await c.env.INDEX.deleteByIds([vector]);
-  } else {
-    await c.env.INDEX.deleteByIds([vector]);
+  const index = c.env.INDEX;
+  if (row.revision !== revision) {
+    // An edit can supersede an accepted mutation between delayed probes.
+    await index.deleteByIds([vector]);
+    return;
+  }
+  if (row.embedding_revision && row.embedding_revision !== revision)
+    await index.deleteByIds([key + ":" + row.embedding_revision]);
+  if (row.is_deleted) {
+    await index.deleteByIds([vector]);
     await sql(
       c,
       "UPDATE cards SET embedding_status='ready',embedding_revision=NULL,embedding_version=NULL WHERE id=? AND revision=?",
       key,
       revision,
     ).run();
+    return;
   }
-  if (row.embedding_revision && row.embedding_revision !== revision)
-    await c.env.INDEX.deleteByIds([key + ":" + row.embedding_revision]);
+  const signature = version(c);
+  const submitted =
+    row.vector_submitted_at && row.embedding_version === signature;
+  if (!submitted) {
+    const claim = await sql(
+      c,
+      "UPDATE cards SET embedding_status='processing',embedding_revision=NULL,embedding_version=NULL,embedding_generated_at=NULL,vector_submitted_at=NULL,vector_visible_at=NULL WHERE id=? AND revision=?",
+      key,
+      revision,
+    ).run();
+    if (!claim.meta.changes) return;
+    const { values, truncated } = await embedding(
+      c,
+      document(row, row.attachments),
+    );
+    const generated = now();
+    await index.upsert([
+      { id: vector, values, metadata: { subject: row.subject, revision } },
+    ]);
+    const saved = await sql(
+      c,
+      "UPDATE cards SET embedding_generated_at=?,vector_submitted_at=?,embedding_version=?,truncated=? WHERE id=? AND revision=?",
+      generated,
+      now(),
+      signature,
+      +truncated,
+      key,
+      revision,
+    ).run();
+    if (!saved.meta.changes) {
+      await index.deleteByIds([vector]);
+      return;
+    }
+  }
+  // Require the same subject-filtered query path as public search.
+  const [stored] = await index.getByIds([vector]);
+  if (stored) {
+    const result = await index.query(stored.values, {
+      topK: 50,
+      returnMetadata: "none",
+      filter: { subject: row.subject },
+    });
+    if (result.matches.some((m) => m.id === vector)) {
+      const saved = await sql(
+        c,
+        "UPDATE cards SET embedding_status='ready',embedding_revision=?,vector_visible_at=? WHERE id=? AND revision=? AND embedding_version=?",
+        revision,
+        now(),
+        key,
+        revision,
+        signature,
+      ).run();
+      if (!saved.meta.changes && (await snapshot(c, key)).revision !== revision)
+        await index.deleteByIds([vector]);
+      return;
+    }
+  }
+  check(false, "VECTOR_PENDING", 503);
 }
 type Hit = { id: string; subject: string; revision: number; rank: number };
 type Scores = { score: number; sources: Record<string, number>; row: Hit };
@@ -188,8 +228,17 @@ export async function searchCards(c: Context, x: Inputs["search_cards"]) {
     });
   }
   let degraded = false;
+  let semantic_status:
+    "ready" | "indexing" | "incomplete" | "unavailable" | undefined;
   if (x.mode === "semantic" || x.mode === "hybrid") {
     try {
+      const pending = await sql(
+        c,
+        `SELECT embedding_status FROM cards c WHERE c.is_deleted=0 AND c.embedding_status!='ready' AND ${where} LIMIT 1`,
+        ...args,
+      ).first<string>("embedding_status");
+      semantic_status =
+        pending === "failed" ? "incomplete" : pending ? "indexing" : "ready";
       const { values } = await embedding(c, x.query);
       const matches = await c.env.INDEX.query(values, {
         topK: 50,
@@ -218,6 +267,7 @@ export async function searchCards(c: Context, x: Inputs["search_cards"]) {
         );
       }
     } catch {
+      semantic_status = "unavailable";
       degraded = true;
     }
   }
@@ -292,6 +342,7 @@ export async function searchCards(c: Context, x: Inputs["search_cards"]) {
   return {
     items,
     degraded,
+    semantic_status,
     cursor: offset + x.limit < ranked.length ? String(offset + x.limit) : null,
   };
 }
