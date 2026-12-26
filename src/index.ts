@@ -114,7 +114,10 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
     }
     const mcp = path === "/v1/mcp" && req.method === "POST";
     const token = req.headers.get("Authorization") ?? "";
-    const testSecret = env.CARD_E2E_TEST_SECRET;
+    let acceptance = false;
+    const [testSecret, expiration, ...grants] = (
+      env.CARD_E2E_TEST_SECRET ?? ""
+    ).split(":");
     if (token.startsWith("CardTest ")) {
       check(
         url.protocol === "https:" &&
@@ -126,17 +129,37 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
         "UNAUTHORIZED",
         401,
       );
-      const allowed =
-        req.method === "GET" && path === "/v1/subjects" && !url.search;
-      console.info(
-        JSON.stringify({ event: "test_auth", request_id: request, allowed }),
+      if (!expiration) {
+        check(
+          req.method === "GET" && path === "/v1/subjects" && !url.search,
+          "FORBIDDEN",
+          403,
+        );
+        return json({ request_id: request, data: catalog });
+      }
+      check(
+        !mcp &&
+          Date.now() < Number(expiration) &&
+          !req.headers.has("Idempotency-Key") &&
+          !req.headers.has("X-Request-ID"),
+        "FORBIDDEN",
+        403,
       );
-      check(allowed, "FORBIDDEN", 403);
-      return json({ request_id: request, data: catalog });
+      const digest = await sha(
+        req.body ? await bytes(req.clone().body, 8192) : "",
+      );
+      const grant = await sha(
+        [req.method, path + url.search, digest].join(" "),
+      );
+      check(grants.includes(grant), "FORBIDDEN", 403);
+      acceptance = true;
     }
     const secret = mcp ? env.SITES_TOKEN : env.API_TOKEN;
     check(
-      secret && token.startsWith("Bearer ") && matches(token.slice(7), secret),
+      acceptance ||
+        (secret &&
+          token.startsWith("Bearer ") &&
+          matches(token.slice(7), secret)),
       "UNAUTHORIZED",
       401,
     );

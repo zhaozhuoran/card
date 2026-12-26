@@ -108,6 +108,7 @@ test("temporary credential only grants the HTTPS catalog without query parameter
   const value = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString(
     "hex",
   );
+  const pending = [];
   const call = async (
     key = value,
     path = "https://test/v1/subjects",
@@ -120,7 +121,7 @@ test("temporary credential only grants the HTTPS catalog without query parameter
           headers: key ? { Authorization: "CardTest " + key } : {},
         }),
         env,
-        {},
+        { waitUntil: (p) => pending.push(p) },
       )
     ).status;
   for (const invalid of [undefined, "", "invalid", "0".repeat(64)]) {
@@ -141,6 +142,18 @@ test("temporary credential only grants the HTTPS catalog without query parameter
   ])
     assert.equal(await call(value, "https://test/v1/" + path), 403);
   assert.equal(await call(value, "https://test/v1/mcp", "POST"), 403);
+  const digest = await sha("GET /v1/cards?limit=1 " + (await sha("")));
+  env.CARD_E2E_TEST_SECRET = [
+    await sha(value),
+    Date.now() + 60000,
+    digest,
+  ].join(":");
+  env.OWNER_ALLOWLIST = "me";
+  assert.equal(await call(value, "https://test/v1/cards?limit=2"), 403);
+  assert.equal(await call(value, "https://test/v1/cards?limit=1"), 200);
+  env.CARD_E2E_TEST_SECRET = [await sha(value), 1, digest].join(":");
+  assert.equal(await call(value, "https://test/v1/cards?limit=1"), 403);
+  await Promise.all(pending);
   delete env.CARD_E2E_TEST_SECRET;
   assert.equal(await call(), 401);
 });
