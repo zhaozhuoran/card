@@ -199,3 +199,53 @@ test("bounded legacy pages, cold and warm reads and no provider calls", async (t
   assert.equal(small.next_before_rowid, 128);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("failed single-flight queries release their slot and telemetry never meters its own flush", async (t) => {
+  const c = await local(t);
+  c.env = measured({ ...c.env, INSIGHTS_ENABLED: "true" });
+  await sql(c, "ALTER TABLE insight_days RENAME TO unavailable").run();
+  const calls = await Promise.allSettled(
+    Array.from({ length: 3 }, () => execute({ ...c }, "get_usage", {})),
+  );
+  assert.ok(calls.every((r) => r.status === "rejected"));
+  await sql(c, "ALTER TABLE unavailable RENAME TO insight_days").run();
+  const usage = await execute(c, "get_usage", {});
+  assert.deepEqual(usage.series, []);
+  const prior = { ...c.env.meter.counts };
+  await flush(c.env);
+  assert.deepEqual(c.env.meter.counts, { ...prior, insights_updates: 1 });
+  assert.equal(
+    JSON.parse(
+      await sql(c, "SELECT counters FROM insight_days").first("counters"),
+    ).insights_updates,
+    1,
+  );
+});
+
+test("inventory caps a long metadata tail and resumes at the fixed ceiling", async (t) => {
+  const c = await local(t);
+  await sql(
+    c,
+    `WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<300)
+ INSERT INTO audit_events SELECT printf('a%d',i),'me','system','sample','job','j','{}',? FROM seq`,
+    now(),
+  ).run();
+  await inventory(c, now());
+  const state = async () =>
+    JSON.parse(
+      await sql(
+        c,
+        "SELECT value FROM insight_state WHERE name='inventory'",
+      ).first("value"),
+    );
+  assert.equal((await state()).cursor, 128);
+  await sql(
+    c,
+    "INSERT INTO audit_events VALUES('later','me','system','sample','job','j','{}',?)",
+    now(),
+  ).run();
+  await inventory(c, now());
+  const final = await state();
+  assert.ok(final.finished);
+  assert.equal(final.counts.d1_rows, 301);
+});

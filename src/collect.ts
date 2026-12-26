@@ -214,7 +214,12 @@ export async function inventory(c: Context, at: string) {
         }
       }
     }
-    if (page.results.length === 128 && v.cursor < v.ceiling) break;
+    if (page.results.length === 128 && v.cursor < v.ceiling) {
+      // Reuse remaining page slots for compact metadata. Keep large text and
+      // revision snapshots limited to a single page per table per tick.
+      if (table === "jobs" || table === "audit_events") continue;
+      break;
+    }
     v.table++;
     v.cursor = 0;
   }
