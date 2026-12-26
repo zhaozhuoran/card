@@ -18,6 +18,10 @@ test("Graph sessions send aligned fragments without bearer and verify redirected
       }
       if (path.endsWith("createUploadSession")) {
         assert.equal(
+          path,
+          "/me/drive/items/folder:/file.pdf:/createUploadSession",
+        );
+        assert.equal(
           JSON.parse(init.body).item["@microsoft.graph.conflictBehavior"],
           "fail",
         );
@@ -86,4 +90,34 @@ test("external imports reject local destinations and do not follow redirects", a
     /network interruption/,
   );
   assert.equal(stub.mock.callCount(), 1);
+});
+
+test("personal Graph downloads accept only the exact HTTPS origin and complete bytes", async (t) => {
+  const host = "my.microsoftpersonalcontent.com";
+  const get = (url: string) =>
+    download({ request: async () => Response.redirect(url) }, "key", 3);
+  const stub = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url.hostname, host);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers, undefined);
+    return new Response("abc");
+  });
+  for (const url of [
+    `https://${host}.example.org/`,
+    `https://evil.${host}/`,
+    `http://${host}/`,
+    `https://u@${host}/`,
+    `https://${host}:8443/`,
+  ])
+    await assert.rejects(get(url), /GRAPH_HOST/);
+  assert.equal(stub.mock.callCount(), 0);
+  assert.equal((await get("https://" + host + "/download")).byteLength, 3);
+  for (const response of [
+    new Response("ab"),
+    new Response("abc", { headers: { "Content-Length": "4" } }),
+  ])
+    await assert.rejects(
+      download({ request: async () => response }, "key", 3),
+      /MODIFIED/,
+    );
 });

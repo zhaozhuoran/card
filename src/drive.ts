@@ -26,28 +26,23 @@ const encoded = (path: string) =>
     .map((p) => encodeURIComponent(safeName(p)))
     .join("/");
 function trusted(value: string) {
-  const u = new URL(value);
+  const u = URL.parse(value);
+  check(u, "GRAPH_HOST", 502);
   const allowed =
     u.protocol === "https:" &&
     !u.username &&
     !u.password &&
     !u.port &&
-    [
-      ".1drv.com",
-      ".onedrive.com",
-      ".live.com",
-      ".sharepoint.com",
-      ".microsoft.com",
-    ].some((s) => u.hostname.endsWith(s));
-  if (!allowed) {
-    const domain = u.hostname.split(".").slice(-3).join(".");
-    console.warn(
-      JSON.stringify({
-        event: "graph_host",
-        domain: /^[a-z0-9.-]{1,90}$/.test(domain) ? domain : "other",
-      }),
-    );
-  }
+    (u.hostname === "my.microsoftpersonalcontent.com" ||
+      [
+        ".1drv.com",
+        ".onedrive.com",
+        ".live.com",
+        ".sharepoint.com",
+        ".microsoft.com",
+      ].some((s) => u.hostname.endsWith(s)));
+  if (!allowed && u.hostname.endsWith(".my.microsoftpersonalcontent.com"))
+    console.warn(JSON.stringify({ event: "graph_host", domain: u.hostname }));
   check(allowed, "GRAPH_HOST", 502);
   return u;
 }
@@ -61,7 +56,11 @@ export async function download(d: Drive, key: string, size: number) {
       signal: AbortSignal.timeout(45000),
     });
   check(res.ok, res.status === 404 ? "MISSING" : "DOWNLOAD_FAILED", 502);
-  return bytes(res.body, size + 1);
+  const length = res.headers.get("content-length");
+  check(length === null || Number(length) === size, "MODIFIED", 409);
+  const data = await bytes(res.body, size);
+  check(data.byteLength === size, "MODIFIED", 409);
+  return data;
 }
 export async function lookup(d: Drive, key: string) {
   const res = await d.request("/me/drive/items/" + encodeURIComponent(key));
@@ -81,7 +80,8 @@ async function find(d: Drive, path: string) {
   return item.parse(await res.json());
 }
 async function mkdir(d: Drive, path: string) {
-  let parent = "";
+  let parent = "",
+    folderId = "";
   for (const name of path.split("/")) {
     const next = parent ? parent + "/" + name : name;
     const existing = await find(d, next);
@@ -100,9 +100,18 @@ async function mkdir(d: Drive, path: string) {
         },
       );
       check(res.ok || res.status === 409, "GRAPH_FOLDER", 502);
-    } else check(existing.folder, "PATH_CONFLICT", 409);
+      const created = res.ok
+        ? item.parse(await res.json())
+        : await find(d, next);
+      check(created?.folder, "PATH_CONFLICT", 409);
+      folderId = created.id;
+    } else {
+      check(existing.folder, "PATH_CONFLICT", 409);
+      folderId = existing.id;
+    }
     parent = next;
   }
+  return folderId;
 }
 export function root(c: Context) {
   return c.env.ONEDRIVE_ROOT_PATH.replace(/^\/+|\/+$/g, "");
@@ -117,13 +126,17 @@ export async function putVerified(
   check(path.length <= 400);
   let file = await find(d, path);
   if (!file) {
-    await mkdir(d, folder);
+    const parent = await mkdir(d, folder);
     const session = await d.request(
-      "/me/drive/root:/" + encoded(path) + ":/createUploadSession",
+      "/me/drive/items/" +
+        encodeURIComponent(parent) +
+        ":/" +
+        encodeURIComponent(name) +
+        ":/createUploadSession",
       {
         method: "POST",
         body: JSON.stringify({
-          item: { name, "@microsoft.graph.conflictBehavior": "fail" },
+          item: { "@microsoft.graph.conflictBehavior": "fail" },
         }),
       },
     );
