@@ -125,6 +125,9 @@ export async function external(
       reject(trace, "invalid_host");
     const allowed = chatFile
       ? h === "files.oaiusercontent.com" ||
+        // Consumer ChatGPT also resolves directly to this specific Azure account.
+        (c.actor === "mcp" &&
+          h === "oaisdmntprkoreacentral.blob.core.windows.net") ||
         /^sdmnt[a-z0-9-]+\.oaiusercontent\.com$/.test(h)
       : c.env.FILE_HOSTS.split(",").includes(h);
     if (!allowed) reject(trace, "host_not_allowed");

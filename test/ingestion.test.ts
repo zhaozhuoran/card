@@ -168,3 +168,70 @@ test("ingestion failures identify the exact check without raw input or upstream 
     "image/png",
   );
 });
+
+test("consumer Azure storage is limited to the observed account and authenticated MCP file path", async (t) => {
+  const c = await local(t);
+  c.env.FILE_HOSTS = "";
+  const host = "oaisdmntprkoreacentral.blob.core.windows.net";
+  const url = "https://" + host + "/secret-path?sig=secret-signature";
+  const native = {
+    ...input,
+    filename: "IMG_9377(1).jpeg",
+    size_bytes: 471629,
+    file: { ...file, file_name: "IMG_9377(1).jpeg", download_url: url },
+  };
+  const data = Buffer.alloc(native.size_bytes);
+  data.set([255, 216, 255]);
+  const stub = t.mock.method(globalThis, "fetch", async (u, init) => {
+    assert.equal(u.href, url);
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers, undefined);
+    return new Response(data);
+  });
+  t.mock.method(console, "warn", (s) =>
+    assert.doesNotMatch(s, /secret|https:\/\//),
+  );
+  for (const other of [
+    "other.blob.core.windows.net",
+    "oaisdmntprother.blob.core.windows.net",
+    "evil" + host,
+    "sub." + host,
+    host + ".example.org",
+    host + ":8443",
+    "secret@" + host,
+  ]) {
+    await assert.rejects(
+      execute(c, "start_upload", {
+        ...native,
+        file: { ...native.file, download_url: "https://" + other },
+      }),
+      /UNTRUSTED_SOURCE/,
+    );
+  }
+  await assert.rejects(
+    execute({ ...c, actor: "api" }, "start_upload", native),
+    /UNTRUSTED_SOURCE/,
+  );
+  await assert.rejects(
+    execute(c, "start_upload", {
+      ...input,
+      file: undefined,
+      download_url: url,
+    }),
+    /UNTRUSTED_SOURCE/,
+  );
+  assert.equal(stub.mock.callCount(), 0);
+  const result = await execute(c, "start_upload", native);
+  assert.equal(result.upload_status, "staged");
+  const row = await attachment(c, result.id);
+  assert.equal(row.sha256, createHash("sha256").update(data).digest("hex"));
+  assert.deepEqual(
+    Buffer.from(await (await c.env.STAGING.get(row.r2_key)).arrayBuffer()),
+    data,
+  );
+  stub.mock.mockImplementation(async () =>
+    Response.redirect("https://other.blob.core.windows.net/secret"),
+  );
+  await assert.rejects(execute(c, "start_upload", native), /UNTRUSTED_SOURCE/);
+  assert.equal(stub.mock.callCount(), 2);
+});
