@@ -9,12 +9,13 @@ import { content } from "../src/schema.ts";
 import { document } from "../src/cards.ts";
 import { z } from "zod";
 const manifest = z.object({
-  schema_version: z.literal(1),
+  schema_version: z.union([z.literal(1), z.literal(2)]),
   count: z.int(),
   parts: z.array(
     z.object({
       file: z.string().regex(/^[a-z_]+-\d+\.jsonl$/),
       table: z.enum(tables),
+      bytes: z.int().positive().optional(),
       sha256: z.string(),
       count: z.int(),
     }),
@@ -39,9 +40,30 @@ export async function restore(dir: string) {
     output.push(JSON.stringify({ sql, params }));
   }
   let count = 0;
+  let file = "",
+    offset = 0,
+    bundle: Buffer = Buffer.alloc(0);
+  const seen = new Set<string>();
   for (const p of m.parts) {
-    const data = readFileSync(join(dir, p.file), "utf8");
-    if ((await sha(data)) !== p.sha256) throw Error("checksum mismatch");
+    if (file !== p.file) {
+      if (offset !== bundle.length || seen.has(p.file))
+        throw Error("invalid bundle");
+      seen.add(p.file);
+      file = p.file;
+      bundle = readFileSync(join(dir, file));
+      offset = 0;
+    }
+    const length = m.schema_version === 1 ? bundle.length : p.bytes;
+    if (!length || offset + length > bundle.length)
+      throw Error("checksum length mismatch");
+    const page = bundle.subarray(offset, offset + length);
+    offset += length;
+    if ((await sha(new Uint8Array(page).buffer)) !== p.sha256)
+      throw Error("checksum mismatch");
+    const data = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: false,
+    }).decode(page);
     const lines = data.trimEnd().split("\n");
     if (lines.length !== p.count) throw Error("count mismatch");
     for (const line of lines) {
@@ -71,6 +93,7 @@ export async function restore(dir: string) {
     }
   }
   if (
+    offset !== bundle.length ||
     count !== m.count ||
     db.prepare("PRAGMA foreign_key_check").get() ||
     !db.prepare("SELECT id FROM owner").get()

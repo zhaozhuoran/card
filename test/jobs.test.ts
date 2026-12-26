@@ -63,10 +63,30 @@ test("expired dispatch, duplicate delivery, DLQ, blocked archival, reconciliatio
   const m = await exportData(c, async (name, data) =>
     writeFileSync(join(dir, name), new Uint8Array(data)),
   );
+  assert.equal(new Set(m.parts.map((p) => p.file)).size, 1);
   const sql = await restore(dir);
   assert.match(sql, /INSERT INTO card_revisions/);
   assert.match(sql, /INSERT INTO card_fts/);
   assert.doesNotMatch(sql, /oauth_sessions|encrypted_tokens/);
   writeFileSync(join(dir, m.parts[0].file), "bad");
   await assert.rejects(restore(dir), /checksum/);
+  const split = await exportData(
+    c,
+    async (name, data) => writeFileSync(join(dir, name), new Uint8Array(data)),
+    1,
+  );
+  assert.equal(
+    new Set(split.parts.map((p) => p.file)).size,
+    split.parts.length,
+  );
+  assert.equal(await restore(dir), sql);
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({
+      ...split,
+      schema_version: 1,
+      parts: split.parts.map(({ bytes, ...p }) => p),
+    }),
+  );
+  assert.equal(await restore(dir), sql);
 });
