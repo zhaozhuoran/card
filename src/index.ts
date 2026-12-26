@@ -321,6 +321,11 @@ export default {
         env.meter.reporting = true;
         try {
           await collect(c, event.scheduledTime);
+          const totals = env.meter.counts;
+          for (const unit of ["rows_read", "rows_written"]) {
+            const rows = totals["insights_" + unit];
+            if (rows != null) count(env, "insights_scheduled_" + unit, rows);
+          }
         } catch {
           console.warn("insights_collection_failed");
         }
