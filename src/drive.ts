@@ -27,21 +27,28 @@ const encoded = (path: string) =>
     .join("/");
 function trusted(value: string) {
   const u = new URL(value);
-  check(
+  const allowed =
     u.protocol === "https:" &&
-      !u.username &&
-      !u.password &&
-      !u.port &&
-      [
-        ".1drv.com",
-        ".onedrive.com",
-        ".live.com",
-        ".sharepoint.com",
-        ".microsoft.com",
-      ].some((s) => u.hostname.endsWith(s)),
-    "GRAPH_HOST",
-    502,
-  );
+    !u.username &&
+    !u.password &&
+    !u.port &&
+    [
+      ".1drv.com",
+      ".onedrive.com",
+      ".live.com",
+      ".sharepoint.com",
+      ".microsoft.com",
+    ].some((s) => u.hostname.endsWith(s));
+  if (!allowed) {
+    const domain = u.hostname.split(".").slice(-3).join(".");
+    console.warn(
+      JSON.stringify({
+        event: "graph_host",
+        domain: /^[a-z0-9.-]{1,90}$/.test(domain) ? domain : "other",
+      }),
+    );
+  }
+  check(allowed, "GRAPH_HOST", 502);
   return u;
 }
 export async function download(d: Drive, key: string, size: number) {
@@ -120,7 +127,20 @@ export async function putVerified(
         }),
       },
     );
-    check(session.ok, "UPLOAD_SESSION", 502);
+    if (!session.ok) {
+      const body = await session
+        .json<{ error?: { code?: string } }>()
+        .catch(() => null);
+      const code = body?.error?.code ?? "";
+      check(
+        false,
+        "UPLOAD_SESSION_" +
+          session.status +
+          "_" +
+          (/^[a-zA-Z]{1,40}$/.test(code) ? code : "unknown"),
+        502,
+      );
+    }
     const url = trusted(
       z.object({ uploadUrl: z.string() }).parse(await session.json()).uploadUrl,
     );
