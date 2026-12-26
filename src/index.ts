@@ -7,7 +7,7 @@ import { execute, error, forbid, routes, type Tool } from "./api.ts";
 import { consume, dispatch, maintenance } from "./jobs.ts";
 import { callback } from "./oauth.ts";
 import { uploadPage, validateUpload, uploadLink } from "./upload-page.ts";
-import { catalog, uuid } from "./schema.ts";
+import { InvalidSubject, catalog, uuid } from "./schema.ts";
 const headers = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -268,7 +268,13 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
         }),
       );
     return json(
-      { request_id: request, error: { code: fault.message } },
+      {
+        request_id: request,
+        error: {
+          code: fault.message,
+          ...(fault instanceof InvalidSubject ? fault.details : {}),
+        },
+      },
       fault.status,
     );
   }

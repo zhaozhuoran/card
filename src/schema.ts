@@ -1,28 +1,66 @@
 import { z } from "zod";
-import { check } from "./core.ts";
+import { check, Fault } from "./core.ts";
 export const subjects = [
-  ["CHN", "语文", "Chinese", "汉语"],
-  ["MAT", "数学", "Mathematics", "math", "maths"],
-  ["ENG", "英语", "English", "英文"],
-  ["PHY", "物理", "Physics", "物理学"],
-  ["CHE", "化学", "Chemistry", "化学科"],
-  ["BIO", "生物", "Biology", "生物学"],
-];
+  ["CNX", "语文", "Chinese", "CHN", "汉语"],
+  ["ENX", "英语", "English", "ENG", "英文"],
+  ["MAT", "数学", "Mathematics", null, "math", "maths"],
+  ["PHY", "物理", "Physics", null, "物理学"],
+  ["PYX", "地理", "Geography", null],
+  ["CEM", "化学", "Chemistry", "CHE", "化学科"],
+  ["BIO", "生物", "Biology", null, "生物学"],
+] as const;
+export type SubjectCode = (typeof subjects)[number][0];
 export const catalog = subjects.map(([code, name_zh, name_en]) => ({
   code,
   name_zh,
   name_en,
 }));
+export const subjectHelp = catalog
+  .map((s) => s.code + " " + s.name_en)
+  .join(", ");
+const codes = catalog.map((s) => s.code);
+function lookup(value: string) {
+  const key = value.trim().toLowerCase();
+  return subjects.findIndex((a) => a.some((x) => x?.toLowerCase() === key));
+}
+export class InvalidSubject extends Fault {
+  details;
+  constructor(value: string) {
+    super("INVALID_SUBJECT");
+    this.details = {
+      rejected_subject: value,
+      supported_codes: codes,
+      message: "Choose a listed subject code or call get_subjects.",
+    };
+  }
+}
 export function subject(value: string) {
-  const match =
-    catalog[
-      subjects.findIndex((a) =>
-        a.some((x) => x.toLowerCase() === value.trim().toLowerCase()),
-      )
-    ];
-  check(match, "INVALID_SUBJECT");
+  const match = catalog[lookup(value)];
+  if (!match) throw new InvalidSubject(value);
   return match;
 }
+export function storedSubjects(value: string) {
+  const { code } = subject(value);
+  const legacy = subjects[lookup(value)][3];
+  return legacy ? [code, legacy] : [code];
+}
+const subjectInput = z
+  .string()
+  .max(512)
+  .superRefine((value, ctx) => {
+    if (lookup(value) < 0)
+      ctx.addIssue({
+        code: "custom",
+        message: "INVALID_SUBJECT",
+        params: { value },
+      });
+  })
+  .meta({ examples: codes })
+  .describe(
+    "Canonical codes: " +
+      subjectHelp +
+      ". Existing aliases and names are accepted.",
+  );
 export const uuid = z.uuidv7();
 const short = z.string().trim().min(1).max(512),
   text = z.string().max(64000).nullish(),
@@ -51,7 +89,7 @@ export function instant(s: string, end = false) {
 }
 const tags = z.array(short).max(128).default([]);
 export const fields = z.strictObject({
-  subject: short,
+  subject: subjectInput,
   type: type.default("mistake"),
   title: short.nullish(),
   question: text,
@@ -82,7 +120,7 @@ const expected = { expected_revision: z.int().positive().optional() },
   edit = { ...byId, ...expected };
 const include_deleted = z.boolean().default(false);
 const filters = {
-  subject: short.optional(),
+  subject: subjectInput.optional(),
   type: type.optional(),
   source_group_id: short.optional(),
   occurred_from: date.optional(),

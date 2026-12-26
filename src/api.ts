@@ -10,14 +10,21 @@ import {
   sql,
   type Context,
 } from "./core.ts";
-import { catalog, schemas, type Inputs } from "./schema.ts";
+import { InvalidSubject, catalog, schemas, type Inputs } from "./schema.ts";
 import { change, create, list, read, stats } from "./cards.ts";
 import { searchCards } from "./search.ts";
 import { attachment, complete, start, stage } from "./attachments.ts";
 import { confirm, connect, disconnect, status } from "./oauth.ts";
 import { retry } from "./jobs.ts";
 export type Tool = keyof Inputs;
-export function error(e: unknown) {
+export function error(e: unknown): Fault {
+  if (e instanceof z.ZodError) {
+    const issue = e.issues.find(
+      (i) => i.code === "custom" && i.message === "INVALID_SUBJECT",
+    );
+    if (issue?.code === "custom")
+      return new InvalidSubject(issue.params?.value);
+  }
   if (e instanceof Fault) return e;
   if (e instanceof z.ZodError) return new Fault("VALIDATION_ERROR");
   return new Fault("INTERNAL_ERROR", 500);
@@ -84,10 +91,15 @@ const operations: {
             (await save(child, schemas.create_card.parse(data))),
         });
       } catch (e) {
-        items.push({ index: i, error: error(e).message });
+        const f = error(e);
+        items.push({
+          index: i,
+          error: f.message,
+          ...(f instanceof InvalidSubject ? f.details : {}),
+        });
       }
     }
-    return { items, partial: items.some((a) => a.error) };
+    return { items, partial: items.some((a) => "error" in a) };
   },
   update_card: (c, x) => change(c, "update_card", x),
   delete_card: (c, x) => change(c, "delete_card", x),

@@ -114,8 +114,8 @@ test("partial success resumes, failure or drift never publishes", (t) => {
   assert.throws(() => release(query, assert.fail, assert.fail), /Unexpected/);
 });
 test("HTTP, scheduled and queue handlers fail closed with an incompatible ledger", async (t) => {
-  assert.ok(compatible([...migrations, "0007_example_expand.sql"]));
-  assert.ok(!compatible([...migrations, "0007_breaking.sql"]));
+  assert.ok(compatible([...migrations, "0008_example_expand.sql"]));
+  assert.ok(!compatible([...migrations, "0008_breaking.sql"]));
   const { env } = await local(t);
   env.OWNER_ALLOWLIST = "other";
   env.LIMITER = { limit: async () => ({ success: true }) };
@@ -136,4 +136,39 @@ test("HTTP, scheduled and queue handlers fail closed with an incompatible ledger
     (await (await health()).json()).error.code,
     "SCHEMA_MAINTENANCE_REQUIRED",
   );
+});
+
+test("subject upgrade is atomic, preserves existing cards, references and constraints", (t) => {
+  const { query, apply, db } = fixture(t);
+  apply(6);
+  db.exec(`PRAGMA foreign_keys=ON;
+ INSERT INTO cards(id,subject,type,answers,keywords,error_types,created_at,updated_at) VALUES('old','CHE','note','[]','[]','[]','x','x');
+ INSERT INTO card_reads VALUES('read','old','x','get','r');
+ INSERT INTO attachments(id,filename,mime_type,size_bytes,r2_key,upload_status,created_at) VALUES('a','a.png','image/png',8,'a','pending_upload','x');
+ INSERT INTO card_attachments(id,card_id,attachment_id,role,sort_order,created_at) VALUES('link','old','a','other',0,'x');
+ INSERT INTO card_revisions VALUES('r','old',1,'{}','delete_card','me','api','x');
+ UPDATE cards SET revision=2,is_deleted=1,deleted_at='x' WHERE id='old';`);
+  const state = () =>
+    [
+      "cards",
+      "card_reads",
+      "card_attachments",
+      "card_revisions",
+      "attachments",
+    ].map((table) => query("select rowid,* from " + table));
+  const before = state();
+  assert.throws(() => apply(7, 6), /injected/);
+  assert.deepEqual(state(), before);
+  release(query, apply, () => {});
+  release(query, assert.fail, () => {});
+  assert.deepEqual(state(), before);
+  assert.deepEqual(query("pragma foreign_key_check"), []);
+  assert.throws(
+    () => db.exec("UPDATE cards SET subject='CEM'"),
+    /REVISION_CONFLICT/,
+  );
+  db.exec(
+    "INSERT INTO card_revisions VALUES('r2','old',2,'{}','restore_card','me','api','y');UPDATE cards SET revision=3,is_deleted=0,deleted_at=NULL,subject='CEM'",
+  );
+  assert.equal(query("select subject from cards")[0].subject, "CEM");
 });

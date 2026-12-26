@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { schemas } from "../src/schema.ts";
+import { schemas, subjectHelp } from "../src/schema.ts";
 const instructions = readFileSync("scripts/instructions.txt", "utf8").trimEnd();
 const descriptions: Record<string, string> = {
   onedrive_confirm:
@@ -43,7 +43,19 @@ const tools = Object.entries(schemas).map(([name, schema]) => {
   };
   return {
     name,
-    description: descriptions[name] ?? name.replaceAll("_", " "),
+    description:
+      (descriptions[name] ?? name.replaceAll("_", " ")) +
+      ([
+        "create_card",
+        "create_cards",
+        "update_card",
+        "get_subjects",
+        "list_cards",
+        "search_cards",
+        "get_statistics",
+      ].includes(name)
+        ? " Subjects: " + subjectHelp + "."
+        : ""),
     inputSchema,
     ...(name === "start_upload"
       ? { _meta: { "openai/fileParams": ["file"] } }

@@ -3,14 +3,23 @@
   "tools": [
     {
       "name": "create_card",
-      "description": "Save one complete question including every part. Preserve original evidence and human provenance.",
+      "description": "Save one complete question including every part. Preserve original evidence and human provenance. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "subject": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 512
+            "maxLength": 512,
+            "examples": [
+              "CNX",
+              "ENX",
+              "MAT",
+              "PHY",
+              "PYX",
+              "CEM",
+              "BIO"
+            ],
+            "description": "Canonical codes: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology. Existing aliases and names are accepted."
           },
           "type": {
             "default": "mistake",
@@ -321,7 +330,7 @@
     },
     {
       "name": "create_cards",
-      "description": "Save complete cards with optional shared attachments. Inspect per-item errors.",
+      "description": "Save complete cards with optional shared attachments. Inspect per-item errors. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -335,8 +344,17 @@
               "properties": {
                 "subject": {
                   "type": "string",
-                  "minLength": 1,
-                  "maxLength": 512
+                  "maxLength": 512,
+                  "examples": [
+                    "CNX",
+                    "ENX",
+                    "MAT",
+                    "PHY",
+                    "PYX",
+                    "CEM",
+                    "BIO"
+                  ],
+                  "description": "Canonical codes: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology. Existing aliases and names are accepted."
                 },
                 "type": {
                   "default": "mistake",
@@ -701,7 +719,7 @@
     },
     {
       "name": "update_card",
-      "description": "update card",
+      "description": "update card Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -720,8 +738,17 @@
             "properties": {
               "subject": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 512
+                "maxLength": 512,
+                "examples": [
+                  "CNX",
+                  "ENX",
+                  "MAT",
+                  "PHY",
+                  "PYX",
+                  "CEM",
+                  "BIO"
+                ],
+                "description": "Canonical codes: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology. Existing aliases and names are accepted."
               },
               "type": {
                 "type": "string",
@@ -1116,14 +1143,23 @@
     },
     {
       "name": "list_cards",
-      "description": "list cards",
+      "description": "list cards Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "subject": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 512
+            "maxLength": 512,
+            "examples": [
+              "CNX",
+              "ENX",
+              "MAT",
+              "PHY",
+              "PYX",
+              "CEM",
+              "BIO"
+            ],
+            "description": "Canonical codes: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology. Existing aliases and names are accepted."
           },
           "type": {
             "type": "string",
@@ -1224,14 +1260,23 @@
     },
     {
       "name": "get_statistics",
-      "description": "Aggregate all matching cards. Use complete date ranges for weekly reports.",
+      "description": "Aggregate all matching cards. Use complete date ranges for weekly reports. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "subject": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 512
+            "maxLength": 512,
+            "examples": [
+              "CNX",
+              "ENX",
+              "MAT",
+              "PHY",
+              "PYX",
+              "CEM",
+              "BIO"
+            ],
+            "description": "Canonical codes: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology. Existing aliases and names are accepted."
           },
           "type": {
             "type": "string",
@@ -1322,14 +1367,23 @@
     },
     {
       "name": "search_cards",
-      "description": "Rank by hybrid search by default. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination.",
+      "description": "Rank by hybrid search by default. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "subject": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 512
+            "maxLength": 512,
+            "examples": [
+              "CNX",
+              "ENX",
+              "MAT",
+              "PHY",
+              "PYX",
+              "CEM",
+              "BIO"
+            ],
+            "description": "Canonical codes: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology. Existing aliases and names are accepted."
           },
           "type": {
             "type": "string",
@@ -1463,7 +1517,7 @@
     },
     {
       "name": "get_subjects",
-      "description": "get subjects",
+      "description": "get subjects Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {

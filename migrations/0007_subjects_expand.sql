@@ -1,0 +1,15 @@
+ALTER TABLE cards ADD COLUMN next_subject TEXT CHECK(next_subject IN ('CNX','ENX','MAT','PHY','PYX','CEM','BIO','CHN','ENG','CHE'));
+UPDATE cards SET next_subject=subject;
+CREATE TABLE subject_copy_guard (verified INTEGER NOT NULL CHECK(verified=1));
+INSERT INTO subject_copy_guard SELECT NOT EXISTS(SELECT 1 FROM cards WHERE next_subject IS NOT subject);
+DROP TABLE subject_copy_guard;
+DROP INDEX idx_cards_subject_occurred;
+DROP INDEX idx_cards_incomplete;
+DROP TRIGGER require_snapshot;
+ALTER TABLE cards DROP COLUMN subject;
+ALTER TABLE cards RENAME COLUMN next_subject TO subject;
+CREATE TRIGGER require_subject_insert BEFORE INSERT ON cards WHEN NEW.subject IS NULL BEGIN SELECT RAISE(ABORT,'INVALID_SUBJECT'); END;
+CREATE TRIGGER require_subject_update BEFORE UPDATE OF subject ON cards WHEN NEW.subject IS NULL BEGIN SELECT RAISE(ABORT,'INVALID_SUBJECT'); END;
+CREATE INDEX idx_cards_subject_occurred ON cards(subject, occurred_at DESC) WHERE is_deleted=0;
+CREATE INDEX idx_cards_incomplete ON cards(source_group_id,subject,embedding_status) WHERE is_deleted=0 AND embedding_status!='ready';
+CREATE TRIGGER require_snapshot BEFORE UPDATE OF subject,type,title,question,answers,annotate_ai,annotate_human,keywords,error_types,source,source_group_id,question_number,score,max_score,occurred_at,created_at,updated_at,revision,content_hash,is_deleted,deleted_at ON cards WHEN NEW.revision!=OLD.revision+1 OR NEW.created_at!=OLD.created_at OR NOT EXISTS(SELECT 1 FROM card_revisions WHERE card_id=OLD.id AND revision=OLD.revision) BEGIN SELECT RAISE(ABORT,'REVISION_CONFLICT'); END;

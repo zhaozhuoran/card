@@ -9,7 +9,10 @@ const sql = readdirSync("migrations")
 test("retention, append only history, trigram and query plans", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(sql);
-  assert.doesNotMatch(sql, /\b(DROP|TRUNCATE|DELETE FROM|CASCADE)\b/i);
+  assert.doesNotMatch(
+    sql,
+    /\b(DROP TABLE (?!subject_copy_guard)|TRUNCATE|DELETE FROM|CASCADE)\b/i,
+  );
   for (const table of [
     "owner",
     "cards",

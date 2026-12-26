@@ -2,7 +2,7 @@ import { embeddingModel, embeddingDimensions } from "./embedding-config.ts";
 import { z } from "zod";
 import { conditions, document, read, snapshot, summary } from "./cards.ts";
 import { all, bytes, check, now, sql, type Context, type Env } from "./core.ts";
-import { subject, type Inputs } from "./schema.ts";
+import { storedSubjects, subject, type Inputs } from "./schema.ts";
 export function version(c: Context) {
   const e = c.env;
   return JSON.stringify([
@@ -243,7 +243,9 @@ export async function searchCards(c: Context, x: Inputs["search_cards"]) {
       const matches = await c.env.INDEX.query(values, {
         topK: 50,
         returnMetadata: "none",
-        filter: x.subject ? { subject: subject(x.subject).code } : undefined,
+        filter: x.subject
+          ? { subject: { $in: storedSubjects(x.subject) } }
+          : undefined,
       });
       const valid = matches.matches.filter((m) =>
         /^[a-f0-9-]{36}:\d+$/.test(m.id),

@@ -51,7 +51,7 @@ test("REST and MCP authenticate separately, enforce ownership and preserve batch
         env.SITES_TOKEN,
       )
     ).data.length,
-    6,
+    7,
   );
   const batch = { cards: [{ subject: "English" }, { subject: "unknown" }] };
   const result = await call("cards/batch", batch);

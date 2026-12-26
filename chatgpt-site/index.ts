@@ -84,10 +84,23 @@ export default {
           });
           const result = await r.json<{
             data?: unknown;
-            error?: { code: string };
+            error?: {
+              code: string;
+              rejected_subject?: string;
+              supported_codes?: string[];
+              message?: string;
+            };
           }>();
           if (!r.ok) {
             const code = result.error?.code;
+            if (code === "INVALID_SUBJECT")
+              return fail(
+                JSON.stringify({
+                  error: result.error,
+                  request_id: key,
+                  status: r.status,
+                }),
+              );
             return fail(
               (code && /^[A-Z0-9_]{1,64}$/.test(code)
                 ? code

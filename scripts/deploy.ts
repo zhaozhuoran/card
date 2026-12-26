@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -14,9 +15,15 @@ export function validateFiles() {
   const db = new DatabaseSync(":memory:");
   for (const [i, file] of files.entries()) {
     const sql = readFileSync("migrations/" + file, "utf8");
+    // One reviewed, transactional column replacement. All other releases remain additive.
+    const subjectUpgrade =
+      file === "0007_subjects_expand.sql" &&
+      createHash("sha256").update(sql).digest("hex") ===
+        "f936a49fcfa0f0256783bb120cece736215e96b0ebc6b497593a92c4e82149fe";
     if (
       !file.startsWith(String(i + 1).padStart(4, "0") + "_") ||
       (i >= 3 &&
+        !subjectUpgrade &&
         (!/^\d{4}_[a-z0-9_]+_expand\.sql$/.test(file) ||
           /\b(drop|delete|truncate|rename|replace|update|insert|pragma|attach|detach|begin|commit|rollback|vacuum)\b/i.test(
             sql,

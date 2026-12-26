@@ -26,7 +26,7 @@ export async function local(t, overrides = {}) {
   for (const name of migrations) {
     const statements = readFileSync("migrations/" + name, "utf8")
       .trim()
-      .split(/;\n(?=CREATE |ALTER |$)/);
+      .split(/;\n(?=CREATE |ALTER |DROP |UPDATE |INSERT |$)/);
     await DB.batch([
       ...statements.map((s) => DB.prepare(s)),
       DB.prepare("INSERT INTO d1_migrations(name) VALUES(?)").bind(name),

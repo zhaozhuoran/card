@@ -12,7 +12,14 @@ import {
   sql,
   type Context,
 } from "./core.ts";
-import { content, instant, subject, type Inputs } from "./schema.ts";
+import {
+  storedSubjects,
+  subjects,
+  content,
+  instant,
+  subject,
+  type Inputs,
+} from "./schema.ts";
 type Content = z.infer<typeof content>;
 type Card = Content & {
   id: string;
@@ -44,10 +51,11 @@ function values(row: Content) {
   );
 }
 function normalize(raw: Content) {
+  const canonical = subject(raw.subject).code;
   const data = content.parse(
     Object.fromEntries(columns.map((k) => [k, raw[k]])),
   );
-  data.subject = subject(data.subject).code;
+  data.subject = canonical;
   if (data.occurred_at) data.occurred_at = instant(data.occurred_at);
   if (data.type === "mistake" && !data.question?.trim())
     data.question = "[题干缺失]";
@@ -310,6 +318,8 @@ export async function change(c: Context, op: Operation, x: Inputs[Operation]) {
   const data = normalize(raw),
     rev = old.revision + 1,
     deleted = Number(op === "delete_card");
+  if (!("patch" in x && x.patch.subject !== undefined))
+    data.subject = raw.subject;
   steps.push(
     sql(
       c,
@@ -398,8 +408,9 @@ export function conditions(x: Inputs["get_statistics"]) {
   for (const k of ["subject", "type", "source_group_id"] as const) {
     const value = x[k];
     if (value) {
-      parts.push("c." + k + "=?");
-      args.push(k === "subject" ? subject(value).code : value);
+      const values = k === "subject" ? storedSubjects(value) : [value];
+      parts.push("c." + k + " IN (" + values.map(() => "?").join() + ")");
+      args.push(...values);
     }
   }
   for (const name of ["occurred", "created"] as const)
@@ -431,12 +442,20 @@ export async function list(c: Context, x: Inputs["list_cards"]) {
     cursor: rows.length > x.limit ? rows[x.limit - 1].id : null,
   };
 }
+const canonicalSql =
+  "CASE c.subject " +
+  subjects
+    .flatMap(([code, , , legacy]) =>
+      legacy ? ["WHEN '" + legacy + "' THEN '" + code + "'"] : [],
+    )
+    .join(" ") +
+  " ELSE c.subject END";
 export async function stats(c: Context, x: Inputs["get_statistics"]) {
   const { where, args } = conditions(x);
   const query = (s: string) => sql(c, s.replace("@", where), ...args);
   const [groups, parts, errors, keywords] = await c.env.DB.batch([
     query(
-      "SELECT subject,count(*) AS cards,count(score) AS known,sum(score) AS points,sum(CASE WHEN max_score IS NOT NULL THEN score END) AS paired_points,sum(CASE WHEN score IS NOT NULL THEN max_score END) AS possible FROM cards c WHERE @ GROUP BY subject",
+      `SELECT ${canonicalSql} AS subject,count(*) AS cards,count(score) AS known,sum(score) AS points,sum(CASE WHEN max_score IS NOT NULL THEN score END) AS paired_points,sum(CASE WHEN score IS NOT NULL THEN max_score END) AS possible FROM cards c WHERE @ GROUP BY ${canonicalSql}`,
     ),
     query(
       "SELECT c.id,json_extract(a.value,'$.part') AS part FROM cards c,json_each(c.answers) a WHERE @ AND json_extract(a.value,'$.score')<json_extract(a.value,'$.max_score')",
