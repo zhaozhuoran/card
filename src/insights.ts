@@ -14,6 +14,7 @@ type Day = {
   r2: string | null;
   updated_at: string;
 };
+const pending = new WeakMap<D1Database, Map<string, Promise<object>>>();
 const cache = new WeakMap<
   D1Database,
   Map<string, { expires: number; data: object }>
@@ -26,19 +27,34 @@ export async function insights(
   const db = c.env.meter?.db ?? c.env.DB;
   if (c.env.meter) c.env.meter.reporting = true;
   count(c.env, "insights_queries");
-  const key = JSON.stringify([kind, c.owner, x]);
+  const key = JSON.stringify([kind, c.owner, now().slice(0, 10), x]);
   const entries = cache.get(db) ?? new Map();
+  cache.set(db, entries);
   const hit = entries.get(key);
   if (hit && hit.expires > Date.now()) {
     count(c.env, "insights_hits");
     return hit.data;
   }
-  const data = await report(c, kind, x);
-  if (JSON.stringify(data).length > 512000) return data;
-  if (entries.size >= 16) entries.delete(entries.keys().next().value!);
-  entries.set(key, { expires: Date.now() + 600000, data });
-  cache.set(db, entries);
-  return data;
+  const running = pending.get(db) ?? new Map<string, Promise<object>>();
+  const current = running.get(key);
+  if (current) {
+    count(c.env, "insights_coalesced");
+    return current;
+  }
+  check(running.size < 16, "INSIGHTS_BUSY", 503);
+  const task = report(c, kind, x);
+  running.set(key, task);
+  pending.set(db, running);
+  try {
+    const data = await task;
+    if (JSON.stringify(data).length <= 512000) {
+      if (entries.size >= 16) entries.delete(entries.keys().next().value!);
+      entries.set(key, { expires: Date.now() + 600000, data });
+    }
+    return data;
+  } finally {
+    running.delete(key);
+  }
 }
 function select(values: Counts, prefix?: string) {
   return Object.fromEntries(
@@ -80,6 +96,7 @@ async function report(c: Context, kind: string, x: Query) {
   const state = Object.fromEntries(
     states.results.map((r) => [r.name, JSON.parse(r.value)]),
   );
+  const storageForPeriod = new Map<string, Counts>();
   const groups = new Map<string, Counts>();
   const heatmap: Counts = {};
   const alerts: string[] = [];
@@ -109,8 +126,13 @@ async function report(c: Context, kind: string, x: Query) {
       const snapshot = row.snapshot ? JSON.parse(row.snapshot) : undefined;
       const resident = row.r2 ? JSON.parse(row.r2) : undefined;
       if (resident) residents[key] = resident;
-      if (kind === "cost")
-        Object.assign(usage, storage(row.day, snapshot, resident));
+      const units = storage(row.day, snapshot, resident);
+      if (kind === "cost") Object.assign(usage, units);
+      if (kind === "usage") {
+        const sample = storageForPeriod.get(key) ?? {};
+        for (const [k, n] of Object.entries(units)) add(sample, k, n);
+        storageForPeriod.set(key, sample);
+      }
       const events: Counts = {};
       for (const [k, n] of Object.entries(JSON.parse(row.activity) as Counts)) {
         const [code, type, event] = k.split(".");
@@ -149,6 +171,8 @@ async function report(c: Context, kind: string, x: Query) {
     observed_days: days,
     completeness: "partial",
     estimated: kind === "cost",
+    usage_basis: "observed_attempts",
+    billing_status: "unavailable",
     snapshot_status: "rolling_estimate",
     missing_metrics: "unknown",
     collection: c.env.INSIGHTS_ENABLED === "true",
@@ -157,6 +181,7 @@ async function report(c: Context, kind: string, x: Query) {
   if (kind === "statistics") {
     const legacy = await stats(c, { include_deleted: false, ...x });
     const active = Object.keys(heatmap);
+    const streaks = streak(active, to);
     const created = [...groups.values()].reduce(
       (a, b) => a + (b.created ?? 0),
       0,
@@ -169,9 +194,13 @@ async function report(c: Context, kind: string, x: Query) {
         source: "D1 cards, revisions, reads, insight_days",
       },
       heatmap,
-      ...streak(active, to),
+      ...streaks,
       active_days: active.length,
       busiest_day: active.sort((a, b) => heatmap[b] - heatmap[a])[0] ?? null,
+      achievements: [
+        ...(active.length ? ["first_active_day"] : []),
+        ...(streaks.longest_streak >= 7 ? ["seven_consecutive_days"] : []),
+      ],
       milestones: [1, 10, 50, 100, 500, 1000].filter((n) => created >= n),
       inventory: Object.values(snapshots).at(-1) ?? null,
       series: [...groups].map(([period, events]) => ({ period, events })),
@@ -181,6 +210,7 @@ async function report(c: Context, kind: string, x: Query) {
     return {
       meta: {
         ...meta,
+        cost_basis: "theoretical_list_rates_before_rounding",
         pricing_version: pricingVersion,
         allowance: "shared_unknown",
         currency: "USD",
@@ -211,6 +241,7 @@ async function report(c: Context, kind: string, x: Query) {
     series: [...groups].map(([period, v]) => ({
       period,
       measured: select(v, x.service),
+      estimated_usage: select(storageForPeriod.get(period) ?? {}, x.service),
     })),
   };
 }

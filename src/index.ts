@@ -162,7 +162,12 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext) {
       params[k] =
         k === "include_deleted"
           ? z.stringbool().parse(v)
-          : ["limit", "expected_revision", "before_rowid"].includes(k)
+          : [
+                "limit",
+                "expected_revision",
+                "before_rowid",
+                "page_size",
+              ].includes(k)
             ? Number(v)
             : v;
     }

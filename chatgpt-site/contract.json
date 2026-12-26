@@ -1370,6 +1370,11 @@
               "total"
             ]
           },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128
+          },
           "before_rowid": {
             "type": "integer",
             "exclusiveMinimum": 0,

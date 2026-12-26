@@ -207,6 +207,7 @@ export const schemas = {
   list_cards: z.strictObject({ ...filters, ...page }),
   get_statistics: filter.extend({
     ...period,
+    page_size: z.int().min(1).max(128).optional(),
     before_rowid: z.int().positive().optional(),
   }),
   get_usage: resource,

@@ -452,15 +452,17 @@ const canonicalSql =
   " ELSE c.subject END";
 export async function stats(c: Context, x: Inputs["get_statistics"]) {
   const { where, args } = conditions(x);
+  const size = x.page_size ?? 128;
   const ceiling = x.before_rowid ?? Number.MAX_SAFE_INTEGER;
   const ids = await all<{ seq: number }>(
     sql(
       c,
-      "SELECT rowid seq FROM cards WHERE rowid<? ORDER BY rowid DESC LIMIT 129",
+      "SELECT rowid seq FROM cards WHERE rowid<? ORDER BY rowid DESC LIMIT ?",
       ceiling,
+      size + 1,
     ),
   );
-  const floor = ids[127]?.seq ?? 0;
+  const floor = ids[size - 1]?.seq ?? 0;
   const query = (s: string) =>
     sql(
       c,
@@ -485,7 +487,8 @@ export async function stats(c: Context, x: Inputs["get_statistics"]) {
     ),
   ]);
   return {
-    next_before_rowid: ids.length > 128 ? floor : null,
+    details_complete: !x.before_rowid && ids.length <= size,
+    next_before_rowid: ids.length > size ? floor : null,
     groups: groups.results,
     lost_parts: parts.results,
     errors: errors.results,

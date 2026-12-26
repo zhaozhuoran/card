@@ -70,6 +70,8 @@ test("activity replay, rolling inventory, orphan reconciliation, read cache and 
     modified: 1,
     reads: 1,
   });
+  assert.deepEqual(report.milestones, [1]);
+  assert.deepEqual(report.achievements, ["first_active_day"]);
   assert.equal(report.inventory.active_cards, 1);
   assert.equal(report.inventory.historical_cards, 2);
   assert.equal(report.inventory.characters, 4);
@@ -150,7 +152,7 @@ test("sampled storage uses calendar months and unknown R2 transition prices stay
   const cost = estimate(sample);
   assert.deepEqual(cost.theoretical_usd, {
     d1: 0.75,
-    vectorize: 0.05,
+    vectorize: 1.05,
     r2: 0.015,
   });
   assert.deepEqual(storage("2027-02-01", undefined, { bytes: 1 }), {});
@@ -168,7 +170,14 @@ test("bounded legacy pages, cold and warm reads and no provider calls", async (t
   ).run();
   const fetch = t.mock.method(globalThis, "fetch", assert.fail);
   c.env = measured({ ...c.env, INSIGHTS_ENABLED: "true" });
-  const page = await execute(c, "get_statistics", {});
+  const pages = await Promise.all(
+    Array.from({ length: 8 }, () => execute({ ...c }, "get_statistics", {})),
+  );
+  const page = pages[0];
+  assert.ok(pages.every((p) => p === page));
+  assert.equal(c.env.meter.counts.insights_coalesced, 7);
+  assert.equal(c.env.meter.counts.insights_rows_written, 0);
+  assert.equal(page.details_complete, false);
   const reads = c.env.meter.counts.insights_rows_read;
   assert.equal(page.groups[0].cards, 128);
   assert.equal(
@@ -185,5 +194,8 @@ test("bounded legacy pages, cold and warm reads and no provider calls", async (t
     ).groups[0].cards,
     2,
   );
+  const small = await execute(c, "get_statistics", { page_size: 3 });
+  assert.equal(small.groups[0].cards, 3);
+  assert.equal(small.next_before_rowid, 128);
   assert.equal(fetch.mock.callCount(), 0);
 });

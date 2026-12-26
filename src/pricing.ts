@@ -1,12 +1,12 @@
 import type { Counts } from "./meter.ts";
 
 // USD per million units, before account allowances and rounding.
-export const pricingVersion = "2026-12-26.standard.v1";
+export const pricingVersion = "2026-12-26.standard.v2";
 const rates: Counts = {
   d1_gb_months: 750000,
   r2_gb_months: 15000,
   r2_new_gb_months: 18500,
-  vectorize_scalar_months: 0.0005,
+  vectorize_scalar_months: 0.0005 + 0.01,
   workers_requests: 0.3,
   d1_rows_read: 0.001,
   d1_rows_written: 1,
@@ -18,7 +18,6 @@ const rates: Counts = {
   r2_head: 0.36,
   r2_get: 0.36,
   vectorize_query_dimensions: 0.01,
-  vectorize_upsert_dimensions: 0.01,
   embedding_index_tokens: 0.2,
   embedding_search_tokens: 0.2,
   embedding_probe_tokens: 0.2,
