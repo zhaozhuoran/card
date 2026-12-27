@@ -1,6 +1,6 @@
 import { insights } from "./insights.ts";
 import { count } from "./meter.ts";
-import { report, type Ingestion } from "./ingestion.ts";
+import { external, report, type Ingestion } from "./ingestion.ts";
 import { z } from "zod";
 import {
   all,
@@ -221,7 +221,43 @@ async function invoke<K extends Tool>(c: Context, name: K, raw: unknown) {
   if (name === "onedrive_confirm")
     check(c.actor === "mcp", "MCP_CONFIRMATION_REQUIRED", 403);
   if (c.ingestion) c.ingestion.stage = "replay";
-  const previous = await replay(c);
+  const previous = await replay(c).catch(async (err) => {
+    // A connector can mint a new file ID for the same bytes on every invocation.
+    const x = input as Inputs["start_upload"];
+    if (
+      !(err instanceof Fault) ||
+      err.message !== "IDEMPOTENCY_CONFLICT" ||
+      name !== "start_upload" ||
+      c.actor !== "mcp" ||
+      !x.file ||
+      x.download_url ||
+      x.drive_item_id ||
+      !c.ingestion ||
+      !c.key
+    )
+      throw err;
+    const prior = await sql(
+      c,
+      `SELECT a.id,a.sha256 FROM idempotency_keys k JOIN attachments a ON a.id=json_extract(k.response_json,'$.id') WHERE k.actor_id=? AND k.key=? AND json_extract(k.response_json,'$.upload_status')='pending_upload' AND a.filename=? AND a.mime_type=? AND a.size_bytes=? AND a.is_deleted=0`,
+      c.owner,
+      c.key,
+      x.filename,
+      x.mime_type,
+      x.size_bytes,
+    ).first<{ id: string; sha256: string | null }>();
+    if (!prior?.sha256) throw err;
+    c.ingestion.upload_id = prior.id;
+    const data = await external(
+      c,
+      x.file.download_url,
+      x.size_bytes,
+      true,
+      c.ingestion,
+    );
+    c.ingestion.stage = "replay_digest";
+    if ((await sha(data)) !== prior.sha256) throw err;
+    return { id: prior.id };
+  });
   if (name === "create_cards") return operations[name](c, input);
   if (previous && name === "start_upload" && "id" in previous) {
     const row = await attachment(c, String(previous.id));

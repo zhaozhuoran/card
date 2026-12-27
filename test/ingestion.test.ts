@@ -281,12 +281,14 @@ test("renewed MCP signatures reuse the logical file but cannot swap identity", a
     }),
     first,
   );
+  const renewed = { ...input, file: { ...file, file_id: "different" } };
+  assert.deepEqual(await execute(c, "start_upload", renewed), first);
+  fetcher.mock.mockImplementation(
+    async () => new Response(Buffer.from("ffd8ff04", "hex")),
+  );
   await assert.rejects(
-    execute(c, "start_upload", {
-      ...input,
-      file: { ...file, file_id: "different" },
-    }),
+    execute(c, "start_upload", renewed),
     /IDEMPOTENCY_CONFLICT/,
   );
-  assert.equal(fetcher.mock.callCount(), 1);
+  assert.equal(fetcher.mock.callCount(), 3);
 });
