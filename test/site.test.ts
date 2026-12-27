@@ -50,7 +50,7 @@ test("Site advertises a top-level ChatGPT file parameter", async () => {
   );
   assert.deepEqual(tool._meta["openai/fileParams"], ["file"]);
   const file = tool.inputSchema.properties.file;
-  assert.deepEqual(file.required.sort(), ["download_url", "file_id"]);
+  assert.deepEqual(file.required.sort(), ["download_url"]);
   assert.deepEqual(Object.keys(file.properties).sort(), [
     "download_url",
     "file_id",

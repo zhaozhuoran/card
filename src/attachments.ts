@@ -123,6 +123,7 @@ export async function start(c: Context, x: Inputs["start_upload"]) {
     ],
     { id: key, upload_status: "pending_upload" },
   );
+  trace.upload_id = row.id;
   trace.stage = "stage";
   if (data) return stage(c, row.id, data);
   return row;

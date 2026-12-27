@@ -160,7 +160,11 @@ export async function execute<K extends Tool>(
   if (name !== "start_upload") return invoke(c, name, raw);
   const trace: Ingestion = { stage: "schema", redirects: 0 };
   try {
-    return await invoke({ ...c, ingestion: trace }, name, raw);
+    const result = await invoke({ ...c, ingestion: trace }, name, raw);
+    if (result && typeof result === "object" && "id" in result)
+      trace.upload_id = String(result.id);
+    report(c, raw, trace);
+    return result;
   } catch (e) {
     if (e instanceof z.ZodError) {
       const issue = e.issues[0];
@@ -189,18 +193,31 @@ export async function execute<K extends Tool>(
 async function invoke<K extends Tool>(c: Context, name: K, raw: unknown) {
   forbid(raw);
   check(Object.hasOwn(schemas, name), "NOT_FOUND", 404);
-  c.hash = await sha(
-    JSON.stringify([name, raw], (_k, v) =>
-      v && typeof v === "object" && !Array.isArray(v)
-        ? Object.fromEntries(
-            Object.keys(v)
-              .sort()
-              .map((k) => [k, v[k]]),
-          )
-        : v,
-    ),
-  );
+  const fingerprint = (raw: unknown) =>
+    sha(
+      JSON.stringify([name, raw], (_k, v) =>
+        v && typeof v === "object" && !Array.isArray(v)
+          ? Object.fromEntries(
+              Object.keys(v)
+                .sort()
+                .map((k) => [k, v[k]]),
+            )
+          : v,
+      ),
+    );
   const input = schemas[name].parse(raw) as Inputs[K];
+  c.hash = await fingerprint(raw);
+  if (name === "start_upload" && c.actor === "mcp" && c.key) {
+    const upload = input as Inputs["start_upload"];
+    // A renewed signed URL is transport, not file identity. Keep exact legacy replays.
+    if (upload.file?.file_id && !upload.download_url && !upload.drive_item_id) {
+      c.legacyHash = c.hash;
+      c.hash = await fingerprint({
+        ...upload,
+        file: { ...upload.file, download_url: undefined },
+      });
+    }
+  }
   if (name === "onedrive_confirm")
     check(c.actor === "mcp", "MCP_CONFIRMATION_REQUIRED", 403);
   if (c.ingestion) c.ingestion.stage = "replay";

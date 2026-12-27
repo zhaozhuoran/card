@@ -235,3 +235,58 @@ test("consumer Azure storage is limited to the observed account and authenticate
   await assert.rejects(execute(c, "start_upload", native), /UNTRUSTED_SOURCE/);
   assert.equal(stub.mock.callCount(), 2);
 });
+
+test("regional native JPG without provenance retries transient GET once and stages once", async (t) => {
+  const c = await local(t);
+  c.key = "crop";
+  const x = {
+    ...input,
+    filename: "crop.jpg",
+    file: {
+      download_url:
+        "https://oaisdmntprindiasocentral.blob.core.windows.net/crop?sig=private",
+    },
+  };
+  let attempts = 0;
+  const stub = t.mock.method(globalThis, "fetch", async () =>
+    ++attempts === 1
+      ? new Response(null, { status: 503 })
+      : new Response(Buffer.from("ffd8ff03", "hex")),
+  );
+  const a = await execute(c, "start_upload", x);
+  assert.equal(a.upload_status, "staged");
+  assert.deepEqual(await execute(c, "start_upload", x), a);
+  assert.equal(attempts, 2);
+  stub.mock.mockImplementation(async () => new Response(null, { status: 403 }));
+  await assert.rejects(
+    execute({ ...c, key: "expired" }, "start_upload", x),
+    /SOURCE_AUTH_EXPIRED_OR_DENIED/,
+  );
+  assert.equal(stub.mock.callCount(), 3);
+});
+
+test("renewed MCP signatures reuse the logical file but cannot swap identity", async (t) => {
+  const c = await local(t);
+  c.key = "renew";
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(Buffer.from("ffd8ff03", "hex")),
+  );
+  const first = await execute(c, "start_upload", input);
+  assert.deepEqual(
+    await execute(c, "start_upload", {
+      ...input,
+      file: { ...file, download_url: file.download_url + "2" },
+    }),
+    first,
+  );
+  await assert.rejects(
+    execute(c, "start_upload", {
+      ...input,
+      file: { ...file, file_id: "different" },
+    }),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  assert.equal(fetcher.mock.callCount(), 1);
+});

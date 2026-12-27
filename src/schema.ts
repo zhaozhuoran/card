@@ -153,7 +153,7 @@ export const upload = z.strictObject({
   file: z
     .strictObject({
       download_url: z.url({ protocol: /^https$/ }),
-      file_id: z.string().min(1),
+      file_id: z.string().min(1).optional(),
       file_name: z.string().optional(),
       mime_type: z.string().optional(),
     })

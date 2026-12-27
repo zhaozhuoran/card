@@ -36,6 +36,7 @@ export type Context = {
   actor: "mcp" | "api" | "system";
   key?: string;
   hash?: string;
+  legacyHash?: string;
   ingestion?: import("./ingestion.ts").Ingestion;
 };
 export const now = (seconds = 0) =>
@@ -141,7 +142,11 @@ export async function replay(c: Context) {
     c.key,
   ).first<{ request_hash: string; response_json: string }>();
   if (row) {
-    check(c.hash === row.request_hash, "IDEMPOTENCY_CONFLICT", 409);
+    check(
+      c.hash === row.request_hash || c.legacyHash === row.request_hash,
+      "IDEMPOTENCY_CONFLICT",
+      409,
+    );
     return JSON.parse(row.response_json) as object;
   }
 }

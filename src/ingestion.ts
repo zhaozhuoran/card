@@ -9,6 +9,8 @@ export type Ingestion = {
   source_host?: string;
   redirect_scheme?: string;
   redirect_host?: string;
+  retries?: number;
+  upload_id?: string;
   redirects: number;
   upstream_status?: number;
   content_length?: number;
@@ -44,7 +46,7 @@ export function report(
   c: Context,
   raw: unknown,
   trace: Ingestion,
-  fault: Fault,
+  fault?: Fault,
 ) {
   const x = record(raw),
     file = record(x.file);
@@ -58,9 +60,9 @@ export function report(
           : "pending";
   const url = source === "file" ? file.download_url : x.download_url;
   const parsed = typeof url === "string" ? URL.parse(url) : null;
-  console.warn(
+  (fault ? console.warn : console.info)(
     JSON.stringify({
-      event: "attachment_failure",
+      event: fault ? "attachment_failure" : "attachment_accepted",
       request_id: c.request,
       actor: c.actor,
       source,
@@ -82,9 +84,9 @@ export function report(
         ? x.size_bytes
         : undefined,
       ...trace,
-      category: trace.category ?? fault.message,
-      status: fault.status,
-      code: fault.message,
+      category: trace.category ?? fault?.message,
+      status: fault?.status ?? 200,
+      code: fault?.message,
     }),
   );
 }
@@ -95,6 +97,8 @@ export function reject(
   status = 400,
 ): never {
   trace.category = category;
+  if (code === "UNTRUSTED_SOURCE")
+    code += category === "host_not_allowed" ? "_UNSUPPORTED" : "_NETWORK";
   throw new Fault(code, status);
 }
 export async function external(
@@ -105,6 +109,12 @@ export async function external(
   trace: Ingestion,
 ) {
   const signal = AbortSignal.timeout(30000);
+  async function retry() {
+    if (signal.aborted || trace.retries || !chatFile) return false;
+    trace.retries = 1;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return !signal.aborted;
+  }
   trace.stage = "initial_url";
   let u = URL.parse(url);
   for (;;) {
@@ -125,9 +135,10 @@ export async function external(
       reject(trace, "invalid_host");
     const allowed = chatFile
       ? h === "files.oaiusercontent.com" ||
-        // Consumer ChatGPT also resolves directly to this specific Azure account.
+        // Consumer ChatGPT also resolves directly to these verified Azure accounts.
         (c.actor === "mcp" &&
-          h === "oaisdmntprkoreacentral.blob.core.windows.net") ||
+          (h === "oaisdmntprkoreacentral.blob.core.windows.net" ||
+            h === "oaisdmntprindiasocentral.blob.core.windows.net")) ||
         /^sdmnt[a-z0-9-]+\.oaiusercontent\.com$/.test(h)
       : c.env.FILE_HOSTS.split(",").includes(h);
     if (!allowed) reject(trace, "host_not_allowed");
@@ -149,6 +160,20 @@ export async function external(
         u = URL.parse(location, u);
         continue;
       }
+      if (chatFile && [401, 403, 410].includes(res.status)) {
+        await res.body?.cancel();
+        reject(
+          trace,
+          "upstream_status_authorization",
+          "SOURCE_AUTH_EXPIRED_OR_DENIED",
+          410,
+        );
+      }
+      if (chatFile && (res.status >= 500 || [408, 429].includes(res.status))) {
+        await res.body?.cancel();
+        if (await retry()) continue;
+        reject(trace, "upstream_status_transient", "DOWNLOAD_TEMPORARY", 503);
+      }
       const length = res.headers.get("content-length");
       if (length !== null && Number.isSafeInteger(Number(length)))
         trace.content_length = Number(length);
@@ -169,6 +194,7 @@ export async function external(
       return await bytes(res.body, size);
     } catch (e) {
       if (e instanceof Fault) throw e;
+      if (await retry()) continue;
       reject(
         trace,
         signal.aborted ? "timeout" : "transport",
