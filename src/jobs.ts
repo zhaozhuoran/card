@@ -1,3 +1,9 @@
+import {
+  auditVisual,
+  indexVisual,
+  visualVersion,
+  liveImage,
+} from "./visual.ts";
 import { count } from "./meter.ts";
 import { all, audit, Fault, id, job, now, sql, type Context } from "./core.ts";
 import { archive, complete, verify, cleanup } from "./attachments.ts";
@@ -68,8 +74,20 @@ export async function consume(c: Context, key: string) {
         await verify(c, row.entity_id);
         break;
       case "embed":
-        if (c.env.meter) c.env.meter.retry = row.attempts > 0;
-        await indexCard(c, row.entity_id, row.revision);
+        // Give each delivery its own retry flag. Keep counters and D1 wrappers shared.
+        if (c.env.meter)
+          c = {
+            ...c,
+            env: {
+              ...c.env,
+              meter: { ...c.env.meter, retry: row.attempts > 0 },
+            },
+          };
+        if (row.entity_id.startsWith("visual:")) {
+          const run = () =>
+            indexVisual(c, row.entity_id.slice(7), row.revision);
+          await (c.env.imageSlot ? c.env.imageSlot(run) : run());
+        } else await indexCard(c, row.entity_id, row.revision);
         break;
       case "backup":
         await backup(c);
@@ -82,7 +100,8 @@ export async function consume(c: Context, key: string) {
       status = "blocked";
     else
       status =
-        ++attempts >= 8 || ["MODIFIED", "MISSING"].includes(error)
+        ++attempts >= 8 ||
+        ["MODIFIED", "MISSING", "IMAGE_TOO_LARGE"].includes(error)
           ? "failed"
           : "pending";
   }
@@ -113,7 +132,25 @@ export async function consume(c: Context, key: string) {
         row.entity_id,
       ),
     );
-  if (error && !waiting && row.type === "embed")
+  if (
+    status === "failed" &&
+    error === "VECTOR_PENDING" &&
+    row.entity_id.startsWith("visual:")
+  )
+    steps.push(
+      sql(
+        c,
+        "UPDATE visual_vectors SET status='pending' WHERE card_id=? AND revision=? AND status='submitted'",
+        row.entity_id.slice(7),
+        row.revision,
+      ),
+    );
+  if (
+    error &&
+    !waiting &&
+    row.type === "embed" &&
+    !row.entity_id.startsWith("visual:")
+  )
     steps.push(
       sql(
         c,
@@ -244,5 +281,22 @@ export async function maintenance(c: Context, timestamp: number) {
     now(),
     version(c),
   ).run();
+  if (c.env.VISUAL_ENABLED === "true")
+    await auditVisual(c).catch(() => count(c.env, "vectorize_audit_errors"));
+  // A card may have been linked before its upload completed. Only revisit
+  // cards already admitted to the visual outbox, never enroll history here.
+  if (c.env.VISUAL_ENABLED === "true")
+    await sql(
+      c,
+      `UPDATE jobs SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE id IN (
+    SELECT j.id FROM jobs j JOIN cards c ON j.entity_id='visual:'||c.id AND c.revision=j.revision
+    JOIN card_attachments l ON l.card_id=c.id JOIN attachments a ON l.attachment_id=a.id
+    WHERE j.type='embed' AND j.status='done' AND c.is_deleted=0 AND ${liveImage}
+    AND NOT EXISTS(SELECT 1 FROM visual_vectors v WHERE v.card_id=c.id AND v.revision=c.revision AND v.link_id=l.id AND v.version=? AND v.digest=a.sha256 AND v.status='ready') LIMIT 20)`,
+      now(),
+      now(),
+      visualVersion(c),
+    ).run();
+  await sql(c, "DELETE FROM search_pages WHERE expires_at<=?", now()).run();
   await dispatch(c);
 }

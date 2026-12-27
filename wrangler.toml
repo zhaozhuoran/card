@@ -1,4 +1,4 @@
-# Production only. Deployment requires a 1536-dimensional cosine index.
+# Production candidate. Provision both 1536-dimensional cosine indexes before release.
 name = "knowledge-card"
 main = "src/index.ts"
 compatibility_date = "2026-12-24"
@@ -31,6 +31,12 @@ EMBEDDING_MODEL = "google/gemini-embedding-2"
 EMBEDDING_DIMENSIONS = "1536"
 EMBEDDING_MAX_BYTES = "8000"
 INDEX_VERSION = "v1"
+VISUAL_ENABLED = "true"
+VISUAL_VERSION = "v1"
+VISUAL_REPRESENTATION = "joint"
+EMBEDDING_ROUTE = "latency"
+EMBEDDING_TIMEOUT_MS = "15000"
+RERANK = {model="google/gemini-3.5-flash", provider="google-vertex/global/priority", receipt="Google", tier="priority", effort="minimal", window=5, images=2, tokens=64, temperature=0, timeout=2000, selective=false}
 FILE_HOSTS = ""
 BACKUP_CRON = "0 18 * * *"
 VERIFY_CRON = "0 19 * * SUN"
@@ -52,6 +58,10 @@ bucket_name = "card-staging"
 [[vectorize]]
 binding = "INDEX"
 index_name = "card-embeddings"
+
+[[vectorize]]
+binding = "VISUAL_INDEX"
+index_name = "card-visual-embeddings"
 
 [[ratelimits]]
 name = "LIMITER"
@@ -85,7 +95,7 @@ max_concurrency = 2
 [[queues.consumers]]
 queue = "card-embeddings"
 dead_letter_queue = "card-embeddings-dlq"
-max_batch_size = 1
+max_batch_size = 8
 max_batch_timeout = 3
 max_retries = 5
-max_concurrency = 2
+max_concurrency = 4

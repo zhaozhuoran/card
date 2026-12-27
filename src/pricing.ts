@@ -32,8 +32,12 @@ export function estimate(usage: Counts, service?: string) {
     if ((!service || name === service) && Object.hasOwn(usage, key))
       usd[name] = (usd[name] ?? 0) + (usage[key] * rate) / 1e6;
   }
-  // Search is an attribution of two service charges, never a second bill.
+  // The receipt is a separate inference charge. Search is attribution only.
+  if (usage.rerank_nano_usd != null && !service)
+    usd.rerank = usage.rerank_nano_usd / 1e9;
   const direct: Counts = {};
+  if (usage.rerank_nano_usd != null)
+    direct.rerank = usage.rerank_nano_usd / 1e9;
   if (usage.embedding_search_tokens != null)
     direct.embedding =
       (usage.embedding_search_tokens * rates.embedding_search_tokens) / 1e6;

@@ -21,7 +21,7 @@ const descriptions: Record<string, string> = {
   create_cards:
     "Save complete cards with optional shared attachments. Inspect per-item errors.",
   search_cards:
-    "Rank by hybrid search by default. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination.",
+    "Use query or a linked image_attachment_id (semantic or hybrid). Default hybrid deep reranks up to five. fast skips reranking. Reuse the returned cursor with the same filters. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination.",
   delete_card: "Soft-delete a card while retaining its history and evidence.",
 };
 const tools = Object.entries(schemas).map(([name, schema]) => {

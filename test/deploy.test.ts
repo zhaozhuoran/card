@@ -114,8 +114,8 @@ test("partial success resumes, failure or drift never publishes", (t) => {
   assert.throws(() => release(query, assert.fail, assert.fail), /Unexpected/);
 });
 test("HTTP, scheduled and queue handlers fail closed with an incompatible ledger", async (t) => {
-  assert.ok(compatible([...migrations, "0009_example_expand.sql"]));
-  assert.ok(!compatible([...migrations, "0009_breaking.sql"]));
+  assert.ok(compatible([...migrations, "0010_example_expand.sql"]));
+  assert.ok(!compatible([...migrations, "0010_breaking.sql"]));
   const { env } = await local(t);
   env.OWNER_ALLOWLIST = "other";
   env.LIMITER = { limit: async () => ({ success: true }) };

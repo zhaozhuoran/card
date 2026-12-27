@@ -9,6 +9,15 @@ export interface Env {
   EMBEDDINGS_DLQ: Queue<string>;
   EMBEDDINGS: Queue<string>;
   INDEX: VectorizeIndex;
+  VISUAL_INDEX?: VectorizeIndex;
+  VISUAL_ENABLED?: string;
+  VISUAL_VERSION?: string;
+  VISUAL_REPRESENTATION?: string;
+  RERANK?: Partial<typeof import("./rerank.ts").defaults>;
+  EMBEDDING_ROUTE?: string;
+  EMBEDDING_TIMEOUT_MS?: string;
+  embedBatch?: import("./embedding.ts").Batch;
+  imageSlot?: <T>(run: () => Promise<T>) => Promise<T>;
   OWNER_ALLOWLIST: string;
   CARD_E2E_TEST_SECRET?: string;
   API_TOKEN: string;

@@ -8,6 +8,7 @@ export const migrations = [
   "0006_visibility_expand.sql",
   "0007_subjects_expand.sql",
   "0008_insights_expand.sql",
+  "0009_retrieval_expand.sql",
 ];
 
 // Older Workers can keep serving while a reviewed additive release rolls out.

@@ -228,6 +228,18 @@ export async function inventory(c: Context, at: string) {
     return;
   }
   v.finished = at;
+  if (c.env.VISUAL_ENABLED === "true") {
+    const rows = await sql(
+      c,
+      "SELECT status,count(*) n FROM visual_vectors GROUP BY status",
+    ).all<{ status: string; n: number }>();
+    for (const row of rows.results) n["vectorize_visual_" + row.status] = row.n;
+    n.vectorize_visual_failed =
+      (await sql(
+        c,
+        "SELECT count(*) FROM jobs WHERE type='embed' AND status='failed' AND entity_id LIKE 'visual:%'",
+      ).first<number>("count(*)")) ?? 0;
+  }
   const dimensions = Number(c.env.EMBEDDING_DIMENSIONS);
   const snapshot = {
     started: v.started,
@@ -236,7 +248,10 @@ export async function inventory(c: Context, at: string) {
     d1_bytes: size ?? null,
     vectorize_dimensions: dimensions || null,
     vectorize_scalars: dimensions
-      ? (n.vectorize_document ?? 0) * dimensions
+      ? ((n.vectorize_document ?? 0) +
+          (n.vectorize_visual_ready ?? 0) +
+          (n.vectorize_visual_submitted ?? 0)) *
+        dimensions
       : null,
   };
   await c.env.DB.batch([

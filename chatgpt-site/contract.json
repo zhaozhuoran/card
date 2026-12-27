@@ -1497,7 +1497,7 @@
     },
     {
       "name": "search_cards",
-      "description": "Rank by hybrid search by default. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
+      "description": "Use query or a linked image_attachment_id (semantic or hybrid). Default hybrid deep reranks up to five. fast skips reranking. Reuse the returned cursor with the same filters. Check semantic_status for indexing, incomplete coverage or outages. Inspect sources for actual contributions. Use list_cards for exhaustive pagination. Subjects: CNX Chinese, ENX English, MAT Mathematics, PHY Physics, PYX Geography, CEM Chemistry, BIO Biology.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1604,6 +1604,19 @@
             "minLength": 1,
             "maxLength": 500
           },
+          "image_attachment_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$"
+          },
+          "depth": {
+            "default": "deep",
+            "type": "string",
+            "enum": [
+              "fast",
+              "deep"
+            ]
+          },
           "mode": {
             "default": "hybrid",
             "type": "string",
@@ -1635,9 +1648,6 @@
             "maxLength": 128
           }
         },
-        "required": [
-          "query"
-        ],
         "additionalProperties": false
       },
       "annotations": {

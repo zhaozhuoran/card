@@ -137,7 +137,9 @@ const page = {
 export const search = z.strictObject({
   ...filters,
   ...page,
-  query: z.string().trim().min(1).max(500),
+  query: z.string().trim().min(1).max(500).optional(),
+  image_attachment_id: uuid.optional(),
+  depth: z.enum(["fast", "deep"]).default("deep"),
   mode: z.enum(["keyword", "fulltext", "semantic", "hybrid"]).default("hybrid"),
   top_k: z.int().positive().max(50).default(20),
   min_score: z.number().min(-1).max(1).optional(),

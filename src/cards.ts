@@ -126,6 +126,9 @@ function derived(
       document(data, links),
     ),
     job(c, "embed", key, revision),
+    ...(links.length && c.env.VISUAL_ENABLED === "true"
+      ? [job(c, "embed", "visual:" + key, revision)]
+      : []),
   ];
 }
 function insertLink(c: Context, l: Link) {

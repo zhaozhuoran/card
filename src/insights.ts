@@ -1,3 +1,4 @@
+import { retrievalMetrics } from "./retrieval-metrics.ts";
 import { check, now, sql, type Context } from "./core.ts";
 import { subject, type Inputs } from "./schema.ts";
 import { stats } from "./cards.ts";
@@ -241,6 +242,8 @@ async function report(c: Context, kind: string, x: Query) {
     series: [...groups].map(([period, v]) => ({
       period,
       measured: select(v, x.service),
+      retrieval:
+        !x.service || x.service === "search" ? retrievalMetrics(v) : undefined,
       estimated_usage: select(storageForPeriod.get(period) ?? {}, x.service),
     })),
   };

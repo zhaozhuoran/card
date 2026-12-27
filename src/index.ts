@@ -1,3 +1,4 @@
+import { batcher } from "./embedding.ts";
 import { count, measured, flush } from "./meter.ts";
 import { collect } from "./collect.ts";
 import { requireSchema, migrations } from "./migrations.ts";
@@ -290,22 +291,35 @@ export default {
     return response;
   },
   async queue(batch, env) {
-    env = measured(env);
+    env = { ...measured(env) };
     const c = await context(env, "system");
     const start = Date.now();
     count(env, "workers_requests");
-    for (const msg of batch.messages) {
-      try {
-        count(env, "queues_deliveries");
-        count(env, "queues_redeliveries", +(msg.attempts > 1));
-        await consume(c, uuid.parse(msg.body));
-        msg.ack();
-        count(env, "queues_acks");
-      } catch {
-        count(env, "queues_errors");
-        msg.retry({ delaySeconds: 60 });
-      }
-    }
+    env.embedBatch = batcher(env);
+    // Bound peak image memory independently of text coalescing.
+    let tail = Promise.resolve();
+    env.imageSlot = (run) => {
+      const next = tail.then(run);
+      tail = next.then(
+        () => {},
+        () => {},
+      );
+      return next;
+    };
+    await Promise.all(
+      batch.messages.map(async (msg) => {
+        try {
+          count(env, "queues_deliveries");
+          count(env, "queues_redeliveries", +(msg.attempts > 1));
+          await consume(c, uuid.parse(msg.body));
+          msg.ack();
+          count(env, "queues_acks");
+        } catch {
+          count(env, "queues_errors");
+          msg.retry({ delaySeconds: 60 });
+        }
+      }),
+    );
     count(env, "queues_ms", Date.now() - start);
     await flush(env);
   },

@@ -53,6 +53,7 @@ async function save(c: Context, x: Inputs["create_card"]) {
       c,
       schemas.search_cards.parse({
         mode: "semantic",
+        depth: "fast",
         query: x.question.slice(0, 500),
         min_score: 0.92,
         top_k: 3,
