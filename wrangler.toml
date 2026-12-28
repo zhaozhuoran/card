@@ -99,3 +99,15 @@ max_batch_size = 8
 max_batch_timeout = 3
 max_retries = 5
 max_concurrency = 4
+
+[[queues.producers]]
+binding = "TELEMETRY"
+queue = "card-telemetry"
+
+[[queues.consumers]]
+queue = "card-telemetry"
+max_batch_size = 100
+max_batch_timeout = 60
+max_concurrency = 1
+max_retries = 3
+retry_delay = 10

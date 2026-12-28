@@ -1,3 +1,14 @@
+import { vectorIndex } from "./vector-metrics.ts";
+import {
+  attempt,
+  clock,
+  finishAttempt,
+  mark,
+  outcome,
+  observed,
+  classify,
+  duration,
+} from "./observe.ts";
 import { latency } from "./retrieval-metrics.ts";
 import { count } from "./meter.ts";
 import { conditions, document, read, snapshot, summary } from "./cards.ts";
@@ -15,7 +26,7 @@ import { defaults, rerank } from "./rerank.ts";
 export async function indexCard(c: Context, key: string, revision: number) {
   const row = await snapshot(c, key);
   const vector = key + ":" + revision;
-  const index = c.env.INDEX;
+  const index = vectorIndex(c.env, c.env.INDEX, "document");
   if (row.revision !== revision) {
     // An edit can supersede an accepted mutation between delayed probes.
     count(c.env, "vectorize_deletes");
@@ -38,6 +49,7 @@ export async function indexCard(c: Context, key: string, revision: number) {
     return;
   }
   const signature = version(c);
+  let submittedAt = row.vector_submitted_at;
   const submitted =
     row.vector_submitted_at && row.embedding_version === signature;
   if (!submitted) {
@@ -60,11 +72,12 @@ export async function indexCard(c: Context, key: string, revision: number) {
     await index.upsert([
       { id: vector, values, metadata: { subject: row.subject, revision } },
     ]);
+    submittedAt = now();
     const saved = await sql(
       c,
       "UPDATE cards SET embedding_generated_at=?,vector_submitted_at=?,embedding_version=?,truncated=? WHERE id=? AND revision=?",
       generated,
-      now(),
+      submittedAt,
       signature,
       +truncated,
       key,
@@ -77,55 +90,75 @@ export async function indexCard(c: Context, key: string, revision: number) {
     }
   }
   // Require the same subject-filtered query path as public search.
-  count(c.env, "vectorize_gets");
-  const [stored] = await index.getByIds([vector]);
-  if (stored) {
-    count(c.env, "vectorize_verify_queries");
-    count(c.env, "vectorize_query_dimensions", stored.values.length);
-    const result = await index.query(stored.values, {
-      topK: 50,
-      returnMetadata: "none",
-      filter: { subject: row.subject },
-    });
-    if (result.matches.some((m) => m.id === vector)) {
-      const saved = await sql(
-        c,
-        "UPDATE cards SET embedding_status='ready',embedding_revision=?,vector_visible_at=? WHERE id=? AND revision=? AND embedding_version=?",
-        revision,
-        now(),
-        key,
-        revision,
-        signature,
-      ).run();
-      if (
-        !saved.meta.changes &&
-        (await snapshot(c, key)).revision !== revision
-      ) {
-        count(c.env, "vectorize_deletes");
-        await index.deleteByIds([vector]);
+  return observed(c.env, "vectorize_document_verify", async () => {
+    count(c.env, "vectorize_gets");
+    const [stored] = await index.getByIds([vector]);
+    if (stored) {
+      count(c.env, "vectorize_verify_queries");
+      count(c.env, "vectorize_query_dimensions", stored.values.length);
+      const result = await index.query(stored.values, {
+        topK: 50,
+        returnMetadata: "none",
+        filter: { subject: row.subject },
+      });
+      if (result.matches.some((m) => m.id === vector)) {
+        if (submittedAt && Number.isFinite(Date.parse(submittedAt)))
+          duration(
+            c.env,
+            "vectorize_document_verify",
+            Math.max(0, Date.now() - Date.parse(submittedAt)),
+            "visibility_ms",
+          );
+        const saved = await sql(
+          c,
+          "UPDATE cards SET embedding_status='ready',embedding_revision=?,vector_visible_at=? WHERE id=? AND revision=? AND embedding_version=?",
+          revision,
+          now(),
+          key,
+          revision,
+          signature,
+        ).run();
+        if (
+          !saved.meta.changes &&
+          (await snapshot(c, key)).revision !== revision
+        ) {
+          count(c.env, "vectorize_deletes");
+          await index.deleteByIds([vector]);
+        }
+        return;
       }
-      return;
     }
-  }
-  check(false, "VECTOR_PENDING", 503);
+    check(false, "VECTOR_PENDING", 503);
+  });
 }
 type Hit = { id: string; subject: string; revision: number; rank: number };
 type Scores = { score: number; sources: Record<string, number>; row: Hit };
 export async function searchCards(c: Context, x: Inputs["search_cards"]) {
-  const start = Date.now();
+  const start = clock();
+  const groups = ["search", "search_" + x.depth, "search_mode_" + x.mode];
+  const times: Times = {};
   count(c.env, "search_requests");
   try {
-    const result = await performSearch(c, x);
+    const result = await performSearch(c, x, times);
+    for (const group of groups) {
+      outcome(c.env, group, start);
+      if (result.degraded) mark(c.env, group, "degraded");
+      if (!result.items.length) mark(c.env, group, "empty");
+    }
     count(c.env, "search_degraded", +result.degraded);
     for (const [stage, ms] of Object.entries(result.timings_ms))
       latency(c.env, stage, ms);
     return result;
   } catch (err) {
+    for (const group of groups) outcome(c.env, group, start, classify(err));
     count(c.env, "search_errors");
     throw err;
   } finally {
-    count(c.env, "search_ms", Date.now() - start);
-    latency(c.env, x.depth, Date.now() - start);
+    for (const [key, ms] of Object.entries(times))
+      if (key !== "lexical" && key !== "rerank")
+        duration(c.env, "stage_" + key, ms);
+    count(c.env, "search_ms", clock() - start);
+    latency(c.env, x.depth, clock() - start);
   }
 }
 type Search = Inputs["search_cards"];
@@ -141,11 +174,11 @@ type State = {
 };
 type Times = Record<string, number>;
 async function timed<T>(times: Times, key: string, task: () => Promise<T>) {
-  const start = Date.now();
+  const start = clock();
   try {
     return await task();
   } finally {
-    times[key] = Date.now() - start;
+    times[key] = clock() - start;
   }
 }
 async function current(c: Context, x: Search, hits: Scores[]) {
@@ -236,6 +269,7 @@ async function recall(c: Context, x: Search, times: Times) {
     state.semantic_status =
       status === "failed" ? "incomplete" : status ? "indexing" : "ready";
     if (!embedding) {
+      mark(e, "search", "degradation:embedding_failure");
       state.semantic_status = "unavailable";
       if (visual) state.visual_status = "unavailable";
       state.degraded = true;
@@ -243,18 +277,24 @@ async function recall(c: Context, x: Search, times: Times) {
     }
     async function lookup(isVisual: boolean) {
       const key = isVisual ? "visual" : "semantic";
-      const index = isVisual ? e.VISUAL_INDEX : e.INDEX;
-      check(index);
+      const binding = isVisual ? e.VISUAL_INDEX : e.INDEX;
+      check(binding);
+      const index = vectorIndex(e, binding, isVisual ? "visual" : "document");
       count(e, "vectorize_search_queries");
       count(e, "search_query_dimensions", embedding!.values.length);
       count(e, "vectorize_query_dimensions", embedding!.values.length);
-      const { matches } = await index.query(embedding!.values, {
-        topK: 50,
-        returnMetadata: "none",
-        filter: x.subject
-          ? { subject: { $in: storedSubjects(x.subject) } }
-          : undefined,
-      });
+      const { matches } = await index
+        .query(embedding!.values, {
+          topK: 50,
+          returnMetadata: "none",
+          filter: x.subject
+            ? { subject: { $in: storedSubjects(x.subject) } }
+            : undefined,
+        })
+        .catch((err) => {
+          mark(e, "search", "degradation:vectorize_failure");
+          throw err;
+        });
       const ids = JSON.stringify(matches.map((m) => m.id));
       const rows = await all<Hit & { vector_id: string }>(
         isVisual
@@ -285,19 +325,32 @@ async function recall(c: Context, x: Search, times: Times) {
     await Promise.all(
       (visual ? [false, true] : [false]).map((v) =>
         timed(times, v ? "visual" : "semantic", () => lookup(v)).catch(() => {
+          mark(
+            e,
+            "search",
+            "degradation:" + (v ? "visual" : "document") + "_retrieval_failure",
+          );
           state.degraded = true;
           if (v) state.visual_status = "unavailable";
           else state.semantic_status = "unavailable";
         }),
       ),
     );
+    if (
+      state.degraded &&
+      Object.keys(sources).some((k) => ["visual", "semantic"].includes(k))
+    )
+      mark(e, "search", "degradation:partial_retrieval_failure");
   }
   await Promise.all([
     vectors(),
-    x.mode !== "semantic" ? timed(times, "lexical", lexical) : null,
+    x.mode !== "semantic"
+      ? timed(times, "lexical", () => observed(e, "stage_lexical", lexical))
+      : null,
   ]);
   if (x.mode === "semantic" && state.semantic_status === "unavailable")
-    await timed(times, "lexical", lexical);
+    await timed(times, "lexical", () => observed(e, "stage_lexical", lexical));
+  const mergeStart = clock();
   const scores = new Map<string, Scores>();
   for (const name of ["keyword", "fulltext", "semantic", "visual"]) {
     sources[name]?.forEach((row, i) => {
@@ -318,18 +371,35 @@ async function recall(c: Context, x: Search, times: Times) {
   const sorted = [...scores.values()]
     .filter((h) => x.min_score == null || h.score >= x.min_score)
     .sort((a, b) => b.score - a.score || b.row.id.localeCompare(a.row.id));
+  times.merge = clock() - mergeStart;
   const ranked = (
     await timed(times, "validate", () => current(c, x, sorted))
   ).slice(0, x.top_k);
   state.ranked = ranked;
   const cfg = { ...defaults, ...e.RERANK };
   const head = ranked.slice(0, Math.min(5, cfg.window));
+  if (x.depth === "deep" && head.length > 1 && !x.include_deleted)
+    mark(e, "rerank", "eligible_requests");
   if (
     x.depth === "deep" &&
     head.length > 1 &&
     !x.include_deleted &&
     !(cfg.selective && head[0].score > head[1].score * 2)
   ) {
+    mark(e, "rerank", "candidates_before", head.length);
+    const a = attempt("rerank");
+    a.groups.push(
+      "by_model_" +
+        (cfg.model === defaults.model ? "gemini_3_5_flash" : "other"),
+      "by_requested_" +
+        (cfg.tier === "priority"
+          ? "priority"
+          : cfg.tier === "default"
+            ? "default"
+            : "other"),
+      "by_mode_" + x.mode,
+    );
+    const started = clock();
     let result: Awaited<ReturnType<typeof rerank>> | undefined;
     try {
       result = await timed(times, "rerank", async () => {
@@ -340,6 +410,7 @@ async function recall(c: Context, x: Search, times: Times) {
               c,
               x,
               head.map((h) => h.row),
+              a,
               image,
             ),
             new Promise<never>((_, reject) => {
@@ -351,6 +422,24 @@ async function recall(c: Context, x: Search, times: Times) {
         }
       });
     } catch (err) {
+      const reason = finishAttempt(e, a, err) ?? "unknown";
+      const invalid = [
+        "schema_error",
+        "empty_output",
+        "invalid_ranking",
+        "invalid_json",
+        "output_truncated",
+      ].includes(reason);
+      mark(
+        e,
+        "search",
+        "degradation:" +
+          (reason === "timeout"
+            ? "rerank_timeout"
+            : invalid
+              ? "rerank_invalid_output"
+              : "rerank_api_failure"),
+      );
       state.rerank_error =
         err instanceof Fault
           ? err.message
@@ -361,12 +450,18 @@ async function recall(c: Context, x: Search, times: Times) {
       if (state.rerank_error === "TIMEOUT") count(e, "rerank_timeouts");
       count(e, "rerank_errors");
     }
+    finishAttempt(e, a);
+    if (a.usage?.reported_nano_usd != null)
+      count(e, "rerank_nano_usd", a.usage.reported_nano_usd);
+    for (const group of a.groups) outcome(e, group, started, a.reason);
     const valid = await timed(times, "revalidate", () => current(c, x, ranked));
     if (result && valid.length === ranked.length) {
       state.ranked = [
         ...result.order.map((i) => valid[i]),
         ...valid.slice(head.length),
       ];
+      mark(e, "rerank", "applied");
+      mark(e, "rerank", "top1_changed", +(result.order[0] !== 0));
       state.rerank_status = "applied";
       state.tier = result.tier;
       state.provider = result.provider;
@@ -374,14 +469,25 @@ async function recall(c: Context, x: Search, times: Times) {
       state.ranked = valid;
       state.degraded = true;
       state.rerank_status = result ? "stale" : "fallback";
+      if (result) {
+        mark(e, "rerank", "stale");
+        mark(e, "search", "degradation:stale");
+      } else mark(e, "rerank", "fallback");
       count(e, "rerank_fallbacks");
     }
-  }
+    mark(
+      e,
+      "rerank",
+      "candidates_after",
+      state.ranked.slice(0, head.length).length,
+    );
+  } else mark(e, "rerank", "skipped");
   return state;
 }
-async function performSearch(c: Context, x: Search) {
+async function performSearch(c: Context, x: Search, times: Times) {
+  const validation = clock();
   check(x.query || x.image_attachment_id);
-  const times: Times = {};
+
   const fingerprint = await sha(
     JSON.stringify([
       c.owner,
@@ -399,6 +505,7 @@ async function performSearch(c: Context, x: Search) {
       offset < 100000 &&
       (parts.length === 1 || token),
   );
+  times.validation = clock() - validation;
   let state: State;
   if (token) {
     const cached = await sql(
@@ -410,7 +517,10 @@ async function performSearch(c: Context, x: Search) {
     ).first<string>("payload");
     check(cached, "INVALID_SEARCH_CURSOR", 409);
     state = JSON.parse(cached);
+    mark(c.env, "search", "cursor_pages");
+    if (state.degraded) mark(c.env, "search", "degradation:cached_page");
   } else state = await recall(c, x, times);
+  const preparation = clock();
   const { ranked, ...info } = state;
   let end = offset;
   const page: Scores[] = [];
@@ -451,11 +561,16 @@ async function performSearch(c: Context, x: Search) {
       : { ...row, subject: subject(row.subject) };
     return card ? [{ card, sources, score }] : [];
   });
+  times.response = clock() - preparation;
   return {
     ...info,
     items,
     depth: x.depth,
-    timings_ms: times,
+    timings_ms: Object.fromEntries(
+      Object.entries(times)
+        .filter(([key]) => !["response", "validation", "merge"].includes(key))
+        .map(([key, ms]) => [key, Math.round(ms)]),
+    ),
     cursor: end < ranked.length ? token + "." + end : null,
   };
 }

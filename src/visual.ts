@@ -1,3 +1,5 @@
+import { vectorIndex } from "./vector-metrics.ts";
+import { observed, duration } from "./observe.ts";
 import { attachment, original } from "./attachments.ts";
 import { all, check, sql, sha, now, type Context } from "./core.ts";
 import { count } from "./meter.ts";
@@ -32,6 +34,7 @@ export const liveImage = `l.is_deleted=0 AND a.is_deleted=0 AND a.sha256 IS NOT 
 type Link = {
   size_bytes: number;
   status: string | null;
+  submitted_at: string | null;
   id: string;
   attachment_id: string;
   sha256: string;
@@ -40,7 +43,8 @@ type Link = {
   subject: string;
 };
 export async function indexVisual(c: Context, key: string, rev: number) {
-  const index = c.env.VISUAL_INDEX;
+  const index =
+    c.env.VISUAL_INDEX && vectorIndex(c.env, c.env.VISUAL_INDEX, "visual");
   check(index && c.env.VISUAL_ENABLED === "true", "VISUAL_DISABLED");
   const signature = visualVersion(c);
   const obsolete = await all<{ id: string }>(
@@ -64,7 +68,7 @@ export async function indexVisual(c: Context, key: string, rev: number) {
   const links = await all<Link>(
     sql(
       c,
-      `SELECT l.id,l.attachment_id,l.description,a.sha256,a.size_bytes,c.subject,c.question,v.status FROM cards c JOIN card_attachments l ON c.id=l.card_id JOIN attachments a ON a.id=l.attachment_id LEFT JOIN visual_vectors v ON v.card_id=c.id AND v.link_id=l.id AND v.revision=c.revision AND v.version=? AND v.digest=a.sha256 WHERE c.id=? AND c.revision=? AND c.is_deleted=0 AND ${liveImage} ORDER BY l.sort_order,l.id`,
+      `SELECT l.id,l.attachment_id,l.description,a.sha256,a.size_bytes,c.subject,c.question,v.status,v.updated_at AS submitted_at FROM cards c JOIN card_attachments l ON c.id=l.card_id JOIN attachments a ON a.id=l.attachment_id LEFT JOIN visual_vectors v ON v.card_id=c.id AND v.link_id=l.id AND v.revision=c.revision AND v.version=? AND v.digest=a.sha256 WHERE c.id=? AND c.revision=? AND c.is_deleted=0 AND ${liveImage} ORDER BY l.sort_order,l.id`,
       signature,
       key,
       rev,
@@ -148,10 +152,12 @@ export async function indexVisual(c: Context, key: string, rev: number) {
         vectors.length * vectors[0].values.length,
       );
       const ids = fresh.map((l) => l.vector);
+      const submittedAt = now();
+      for (const item of fresh) item.submitted_at = submittedAt;
       const marked = await sql(
         c,
         `UPDATE visual_vectors SET status='submitted',updated_at=? WHERE id IN (SELECT value FROM json_each(?)) AND EXISTS(SELECT 1 FROM cards WHERE id=? AND revision=? AND is_deleted=0)`,
-        now(),
+        submittedAt,
         JSON.stringify(ids),
         key,
         rev,
@@ -161,29 +167,44 @@ export async function indexVisual(c: Context, key: string, rev: number) {
         return;
       }
     }
-    const records = await index.getByIds(entries.map((l) => l.vector));
-    count(c.env, "vectorize_gets");
-    const ready: string[] = [];
-    for (const l of entries) {
-      const stored = records.find((v) => v?.id === l.vector);
-      if (!stored) continue;
-      count(c.env, "vectorize_verify_queries");
-      count(c.env, "vectorize_query_dimensions", stored.values.length);
-      const result = await index.query(stored.values, {
-        filter: { subject: l.subject },
-        topK: 50,
-        returnMetadata: "none",
-      });
-      if (result.matches.some((m) => m.id === l.vector)) ready.push(l.vector);
-    }
-    if (ready.length)
-      await sql(
-        c,
-        "UPDATE visual_vectors SET status='ready',updated_at=? WHERE id IN (SELECT value FROM json_each(?))",
-        now(),
-        JSON.stringify(ready),
-      ).run();
-    if (ready.length !== entries.length) waiting = true;
+    await observed(c.env, "vectorize_visual_verify", async () => {
+      const records = await index.getByIds(entries.map((l) => l.vector));
+      count(c.env, "vectorize_gets");
+      const ready: string[] = [];
+      for (const l of entries) {
+        const stored = records.find((v) => v?.id === l.vector);
+        if (!stored) continue;
+        count(c.env, "vectorize_verify_queries");
+        count(c.env, "vectorize_query_dimensions", stored.values.length);
+        const result = await index.query(stored.values, {
+          filter: { subject: l.subject },
+          topK: 50,
+          returnMetadata: "none",
+        });
+        if (result.matches.some((m) => m.id === l.vector)) {
+          ready.push(l.vector);
+          if (l.submitted_at && Number.isFinite(Date.parse(l.submitted_at)))
+            duration(
+              c.env,
+              "vectorize_visual_verify",
+              Math.max(0, Date.now() - Date.parse(l.submitted_at)),
+              "visibility_ms",
+            );
+        }
+      }
+      if (ready.length)
+        await sql(
+          c,
+          "UPDATE visual_vectors SET status='ready',updated_at=? WHERE id IN (SELECT value FROM json_each(?))",
+          now(),
+          JSON.stringify(ready),
+        ).run();
+      check(ready.length === entries.length, "VECTOR_PENDING", 503);
+    }).catch((err) => {
+      if (err instanceof Error && err.message === "VECTOR_PENDING")
+        waiting = true;
+      else throw err;
+    });
   }
   check(!waiting, "VECTOR_PENDING", 503);
   check(!oversized, "IMAGE_TOO_LARGE", 413);
@@ -192,7 +213,8 @@ export async function indexVisual(c: Context, key: string, rev: number) {
 // Rotate through mature manifests. A missing record becomes eligible for repair
 // via the same leased job as ordinary indexing, without touching text vectors.
 export async function auditVisual(c: Context) {
-  const index = c.env.VISUAL_INDEX;
+  const index =
+    c.env.VISUAL_INDEX && vectorIndex(c.env, c.env.VISUAL_INDEX, "visual");
   if (!index) return;
   const rows = await all<{ id: string }>(
     sql(

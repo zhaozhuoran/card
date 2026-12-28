@@ -1,4 +1,9 @@
-import { retrievalMetrics } from "./retrieval-metrics.ts";
+import { merge } from "./rollup.ts";
+import {
+  details,
+  retrievalMetrics,
+  summaryGroups,
+} from "./retrieval-metrics.ts";
 import { check, now, sql, type Context } from "./core.ts";
 import { subject, type Inputs } from "./schema.ts";
 import { stats } from "./cards.ts";
@@ -60,7 +65,7 @@ export async function insights(
 function select(values: Counts, prefix?: string) {
   return Object.fromEntries(
     Object.entries(values).filter(
-      ([k]) => !prefix || k.startsWith(prefix + "_"),
+      ([k]) => !k.includes(":") && (!prefix || k.startsWith(prefix + "_")),
     ),
   );
 }
@@ -90,13 +95,17 @@ async function report(c: Context, kind: string, x: Query) {
       to <= today &&
       (grain !== "day" || Date.parse(to) - Date.parse(from) < 366 * 86400000),
   );
-  const states = await sql(
-    c,
-    "SELECT name,value FROM insight_state WHERE name='activity'",
-  ).all<{ name: string; value: string }>();
+  const states =
+    kind !== "statistics"
+      ? { results: [] }
+      : await sql(
+          c,
+          "SELECT name,value FROM insight_state WHERE name='activity'",
+        ).all<{ name: string; value: string }>();
   const state = Object.fromEntries(
     states.results.map((r) => [r.name, JSON.parse(r.value)]),
   );
+  const full = x.detail === "full";
   const storageForPeriod = new Map<string, Counts>();
   const groups = new Map<string, Counts>();
   const heatmap: Counts = {};
@@ -111,7 +120,7 @@ async function report(c: Context, kind: string, x: Query) {
   for (let page = 0; page < 32; page++) {
     const rows = await sql(
       c,
-      "SELECT * FROM insight_days WHERE day>=? AND day<=? ORDER BY day LIMIT 128",
+      `SELECT day,activity,snapshot,updated_at,${kind === "statistics" ? "'{}' counters,NULL r2" : "counters,r2"} FROM insight_days WHERE day>=? AND day<=? ORDER BY day LIMIT 128`,
       cursor,
       to,
     ).all<Day>();
@@ -149,11 +158,16 @@ async function report(c: Context, kind: string, x: Query) {
         alerts.push(row.day);
       if (snapshot) snapshots[key] = snapshot;
       if (kind === "statistics" || Object.keys(usage).length) {
-        for (const [k, n] of Object.entries(
-          kind === "statistics" ? events : { ...usage, ...events },
-        ))
-          add(values, k, n);
+        if (!full) {
+          for (const k of Object.keys(usage)) {
+            if (k.startsWith("r:") && !summaryGroups.has(k.split(":", 2)[1]))
+              delete usage[k];
+          }
+        }
+        if (kind !== "statistics") merge(values, usage);
+        merge(values, events);
         groups.set(key, values);
+        check(!full || groups.size <= 31, "RANGE_TOO_LARGE");
         days++;
       }
       if (!updated || row.updated_at > updated) updated = row.updated_at;
@@ -162,7 +176,11 @@ async function report(c: Context, kind: string, x: Query) {
     cursor = rows.results.at(-1)!.day + "!";
     check(page < 31, "RANGE_TOO_LARGE");
   }
+
+  const include =
+    !x.service || ["search", "embedding", "vectorize"].includes(x.service);
   const meta = {
+    current_window: to === today,
     from,
     to,
     granularity: grain,
@@ -220,13 +238,14 @@ async function report(c: Context, kind: string, x: Query) {
       series: [...groups].map(([period, v]) => ({
         period,
         ...estimate(v, x.service),
+        retrieval: include ? details(v, full, x.service, true) : undefined,
       })),
     };
   return {
     meta: {
       ...meta,
       model: embeddingModel,
-      embedding_cache_hit_rate: null,
+      embedding_cache_hit_rate: cacheRate(groups),
       workers_cpu_ms: null,
     },
     r2:
@@ -242,9 +261,25 @@ async function report(c: Context, kind: string, x: Query) {
     series: [...groups].map(([period, v]) => ({
       period,
       measured: select(v, x.service),
-      retrieval:
-        !x.service || x.service === "search" ? retrievalMetrics(v) : undefined,
+      retrieval: include
+        ? {
+            ...(!x.service || x.service === "search"
+              ? retrievalMetrics(v)
+              : {}),
+            ...details(v, full, x.service),
+          }
+        : undefined,
       estimated_usage: select(storageForPeriod.get(period) ?? {}, x.service),
     })),
   };
+}
+
+function cacheRate(groups: Map<string, Counts>) {
+  let lookups = 0,
+    hits = 0;
+  for (const v of groups.values()) {
+    lookups += v["r:embedding_search:cache_lookups"] ?? 0;
+    hits += v["r:embedding_search:cache_hits"] ?? 0;
+  }
+  return lookups ? hits / lookups : null;
 }

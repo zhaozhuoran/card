@@ -1,3 +1,4 @@
+import { clock, outcome } from "./observe.ts";
 import { insights } from "./insights.ts";
 import { count } from "./meter.ts";
 import { external, report, type Ingestion } from "./ingestion.ts";
@@ -206,7 +207,22 @@ async function invoke<K extends Tool>(c: Context, name: K, raw: unknown) {
           : v,
       ),
     );
-  const input = schemas[name].parse(raw) as Inputs[K];
+  const validationStart = name === "search_cards" ? clock() : undefined;
+  let input: Inputs[K];
+  try {
+    input = schemas[name].parse(raw) as Inputs[K];
+  } catch (err) {
+    if (validationStart !== undefined)
+      outcome(
+        c.env,
+        "stage_request_validation",
+        validationStart,
+        "schema_error",
+      );
+    throw err;
+  }
+  if (validationStart !== undefined)
+    outcome(c.env, "stage_request_validation", validationStart);
   c.hash = await fingerprint(raw);
   if (name === "start_upload" && c.actor === "mcp" && c.key) {
     const upload = input as Inputs["start_upload"];

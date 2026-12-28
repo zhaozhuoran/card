@@ -1395,10 +1395,17 @@
     },
     {
       "name": "get_usage",
-      "description": "Measured operations and latest resource snapshots. Missing metrics are unknown.",
+      "description": "Measured operations and latest resource snapshots. Use detail=full for retrieval histograms, errors and routing breakdowns. Missing metrics are unknown.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "detail": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "full"
+            ]
+          },
           "from": {
             "type": "string",
             "format": "date",
@@ -1446,10 +1453,17 @@
     },
     {
       "name": "get_cost",
-      "description": "Partial theoretical USD estimates, not invoices. Shared allowances are unknown.",
+      "description": "Partial theoretical USD estimates. Use detail=full for retrieval receipts and routing costs. Shared allowances are unknown.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "detail": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "full"
+            ]
+          },
           "from": {
             "type": "string",
             "format": "date",

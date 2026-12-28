@@ -169,6 +169,7 @@ const period = {
   granularity: z.enum(["day", "month", "total"]).optional(),
 };
 const resource = z.strictObject({
+  detail: z.enum(["summary", "full"]).optional(),
   ...period,
   service: z
     .enum([

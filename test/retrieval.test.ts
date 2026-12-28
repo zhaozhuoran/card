@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { measured } from "../src/meter.ts";
+import { details } from "../src/retrieval-metrics.ts";
 import { local } from "./local.ts";
 import { schemas } from "../src/schema.ts";
 import { create, change } from "../src/cards.ts";
@@ -88,7 +90,8 @@ test("priority changes only five, preserves cursor order and fails closed on rac
     () => new Response(null, { status: 429 }),
     () => new Promise(() => {}),
   ]) {
-    c.env.RERANK = { timeout: 100 };
+    // Leave room for Miniflare D1 preparation before the hung fetch.
+    c.env.RERANK = { timeout: 1000 };
     stub.mock.mockImplementation(fail);
     const r = await run();
     assert.equal(r.rerank_status, "fallback");
@@ -135,6 +138,7 @@ test("visual queue visibility, image query reuse, deduplication, cleanup and res
     INDEX: { query: async () => ({ matches: [] }) },
     EMBEDDINGS: { send: async () => {} },
   });
+  c.env = measured({ ...c.env, INSIGHTS_ENABLED: "true" });
   const requests = [];
   t.mock.method(globalThis, "fetch", async (_, init) => {
     requests.push(JSON.parse(init.body));
@@ -181,6 +185,17 @@ test("visual queue visibility, image query reuse, deduplication, cleanup and res
   await indexVisual(c, id, 1);
   await indexVisual(c, id, 1);
   assert.equal(requests.length, 2);
+  const telemetry = details(c.env.meter.counts, true);
+  assert.equal(
+    telemetry.stages.vectorize_visual_upsert.counters.mutation_accepted,
+    1,
+  );
+  assert.equal(telemetry.stages.vectorize_visual_verify.errors.not_visible, 1);
+  assert.equal(telemetry.stages.vectorize_visual_verify.counters.success, 1);
+  assert.equal(
+    telemetry.stages.vectorize_visual_verify.latencies.visibility_ms.count,
+    2,
+  );
   const run = () =>
     searchCards(
       c,

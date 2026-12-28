@@ -39,8 +39,13 @@ test("production bindings require runtime secrets and match provider and queues"
   assert.ok(dueAt(config.vars.BACKUP_CRON, sunday - 3600000));
   assert.ok(dueAt(config.vars.BACKUP_CRON, sunday - 3600000 + 86400000));
   assert.ok(!dueAt(config.vars.BACKUP_CRON, sunday));
-  assert.equal(config.queues.consumers.length, 2);
+  assert.equal(config.queues.consumers.length, 3);
   for (const consumer of config.queues.consumers) {
+    if (consumer.queue === "card-telemetry") {
+      assert.equal(consumer.max_batch_size, 100);
+      assert.equal(consumer.max_retries, 3);
+      continue;
+    }
     assert.equal(consumer.max_retries, 5);
     assert.ok(
       config.queues.producers.some(
@@ -114,8 +119,8 @@ test("partial success resumes, failure or drift never publishes", (t) => {
   assert.throws(() => release(query, assert.fail, assert.fail), /Unexpected/);
 });
 test("HTTP, scheduled and queue handlers fail closed with an incompatible ledger", async (t) => {
-  assert.ok(compatible([...migrations, "0010_example_expand.sql"]));
-  assert.ok(!compatible([...migrations, "0010_breaking.sql"]));
+  assert.ok(compatible([...migrations, "0011_example_expand.sql"]));
+  assert.ok(!compatible([...migrations, "0011_breaking.sql"]));
   const { env } = await local(t);
   env.OWNER_ALLOWLIST = "other";
   env.LIMITER = { limit: async () => ({ success: true }) };
@@ -171,4 +176,18 @@ test("subject upgrade is atomic, preserves existing cards, references and constr
     "INSERT INTO card_revisions VALUES('r2','old',2,'{}','restore_card','me','api','y');UPDATE cards SET revision=3,is_deleted=0,deleted_at=NULL,subject='CEM'",
   );
   assert.equal(query("select subject from cards")[0].subject, "CEM");
+});
+
+test("telemetry upgrade retains old daily counters and learning history on release replay", (t) => {
+  const { apply, db, query } = fixture(t);
+  apply(9);
+  db.exec(
+    `INSERT INTO insight_days(day,counters,activity,updated_at) VALUES('2026-12-01','{"search_requests":9}','{"MAT.note.created":2}','2026-12-01')`,
+  );
+  release(query, apply, () => {});
+  release(query, assert.fail, () => {});
+  const [row] = query("SELECT * FROM insight_days");
+  assert.deepEqual(JSON.parse(row.counters), { search_requests: 9 });
+  assert.deepEqual(JSON.parse(row.activity), { "MAT.note.created": 2 });
+  assert.equal(row.receipts, null);
 });

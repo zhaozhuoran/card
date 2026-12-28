@@ -1,8 +1,18 @@
+import {
+  attempt,
+  clock,
+  duration,
+  finishAttempt,
+  mark,
+  outcome,
+  reasonFor,
+  responseData,
+} from "./observe.ts";
 import { count } from "./meter.ts";
 import { embeddingModel, embeddingDimensions } from "./embedding-config.ts";
 import { z } from "zod";
 
-import { bytes, check, type Context, type Env } from "./core.ts";
+import { check, type Context, type Env } from "./core.ts";
 
 export function version(c: Context) {
   const e = c.env;
@@ -98,13 +108,72 @@ export async function requestEmbedding(
   report?: { diagnostic: string },
   purpose: "probe" | "index" | "search" = "probe",
 ) {
-  if (typeof input === "string" && purpose === "index" && e.embedBatch)
-    return e.embedBatch(input, e.meter?.retry);
-  return (await embed(e, [input], report, purpose))[0];
+  const group = "embedding_" + purpose;
+  const start = clock();
+  const cache =
+    purpose === "search" && typeof input === "string"
+      ? e.embeddingCache
+      : undefined;
+  if (purpose === "search")
+    mark(
+      e,
+      group,
+      cache
+        ? "cache_enabled"
+        : e.embeddingCache
+          ? "cache_bypassed"
+          : "cache_disabled",
+    );
+  let path = "";
+  try {
+    if (cache && typeof input === "string") {
+      mark(e, group, "cache_lookups");
+      let hit;
+      try {
+        hit = cache.get(input);
+      } catch {
+        mark(e, group, "cache_errors");
+      }
+      duration(e, group, clock() - start, "lookup_ms");
+      path = hit ? "hit_ms" : "miss_ms";
+      mark(e, group, hit ? "cache_hits" : "cache_misses");
+      if (hit) {
+        outcome(e, group, start);
+        return hit;
+      }
+    }
+    const result =
+      typeof input === "string" && purpose === "index" && e.embedBatch
+        ? await e.embedBatch(input, e.meter?.retry)
+        : (await embed(e, [input], report, purpose))[0];
+    if (cache && typeof input === "string") {
+      try {
+        if (cache.size < 8) cache.set(input, result);
+      } catch {
+        mark(e, group, "cache_errors");
+      }
+    }
+    outcome(e, group, start);
+    return result;
+  } catch (err) {
+    outcome(e, group, start, reasonFor(err));
+    throw err;
+  } finally {
+    if (path) duration(e, group, clock() - start, path);
+  }
 }
-export function visualBatch(e: Env, inputs: { content: unknown[] }[]) {
+export async function visualBatch(e: Env, inputs: { content: unknown[] }[]) {
   check(inputs.length > 0 && inputs.length <= 8);
-  return embed(e, inputs, undefined, "index");
+  const start = clock();
+  try {
+    const result = await embed(e, inputs, undefined, "index");
+    for (const _ of inputs) outcome(e, "embedding_index", start);
+    return result;
+  } catch (err) {
+    for (const _ of inputs)
+      outcome(e, "embedding_index", start, reasonFor(err));
+    throw err;
+  }
 }
 async function embed(
   e: Env,
@@ -138,7 +207,11 @@ async function embed(
   const prefix = "embedding_" + purpose + "_";
   count(e, prefix + "calls");
   count(e, prefix + "retries", +(purpose === "index" && retry));
+  const group = "embedding_" + purpose;
+  const a = attempt(group);
+  if (retry) mark(e, group, "retries");
   try {
+    a.start = clock();
     const res = await fetch(url, {
       method: "POST",
       redirect: "manual",
@@ -163,10 +236,7 @@ async function embed(
       }),
     });
     if (report) report.diagnostic = "http_" + res.status;
-    check(res.ok, "EMBEDDING_UNAVAILABLE", 503);
-    const payload = JSON.parse(
-      new TextDecoder().decode(await bytes(res.body, 256000 * inputs.length)),
-    );
+    const payload = await responseData(a, res, 256000 * inputs.length);
     if (report) {
       // Only fixed labels and numeric metadata may cross the provider boundary.
       const vector = payload?.data?.[0]?.embedding;
@@ -197,8 +267,8 @@ async function embed(
           .length(inputs.length),
       })
       .parse(payload);
-    if (Number.isFinite(payload.usage?.cost))
-      count(e, prefix + "nano_usd", Math.round(payload.usage.cost * 1e9));
+    if (a.usage?.reported_nano_usd != null)
+      count(e, prefix + "nano_usd", a.usage.reported_nano_usd);
     check(
       result.data.every((v) => v.embedding.some((value) => value !== 0)),
       "EMPTY_VECTOR",
@@ -217,11 +287,16 @@ async function embed(
     else count(e, prefix + "unknown_tokens");
     count(e, prefix + "success");
     count(e, prefix + "vectors", result.data.length);
+    mark(e, group, "vectors", result.data.length);
+    mark(e, group, "dimensions", result.data.length * embeddingDimensions);
+    if (retry) mark(e, group, "retry_success");
+    finishAttempt(e, a);
     return result.data.map((v, i) => ({
       values: v.embedding,
       truncated: truncated[i],
     }));
   } catch (err) {
+    finishAttempt(e, a, err);
     count(e, prefix + "failures");
     throw err;
   }

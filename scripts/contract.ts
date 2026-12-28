@@ -13,9 +13,9 @@ const descriptions: Record<string, string> = {
   get_statistics:
     "Card Insights. Reads are deliveries, not reviews. Follow next_before_rowid for all legacy score and keyword pages.",
   get_usage:
-    "Measured operations and latest resource snapshots. Missing metrics are unknown.",
+    "Measured operations and latest resource snapshots. Use detail=full for retrieval histograms, errors and routing breakdowns. Missing metrics are unknown.",
   get_cost:
-    "Partial theoretical USD estimates, not invoices. Shared allowances are unknown.",
+    "Partial theoretical USD estimates. Use detail=full for retrieval receipts and routing costs. Shared allowances are unknown.",
   create_card:
     "Save one complete question including every part. Preserve original evidence and human provenance.",
   create_cards:

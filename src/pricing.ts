@@ -1,7 +1,7 @@
 import type { Counts } from "./meter.ts";
 
 // USD per million units, before account allowances and rounding.
-export const pricingVersion = "2026-12-26.standard.v2";
+export const pricingVersion = "2026-12-28.standard.v3";
 const rates: Counts = {
   d1_gb_months: 750000,
   r2_gb_months: 15000,
@@ -24,6 +24,9 @@ const rates: Counts = {
   insights_rows_read: 0.001,
   insights_rows_written: 1,
   insights_updates: 1,
+  insights_rollup_reads: 0.001,
+  insights_queue_events: 1.2,
+  insights_queue_batches: 0.3,
 };
 export function estimate(usage: Counts, service?: string) {
   const usd: Counts = {};
@@ -57,6 +60,21 @@ export function estimate(usage: Counts, service?: string) {
     0,
   );
   return {
+    telemetry_infrastructure_usd:
+      !service || service === "insights"
+        ? usage.insights_queue_events == null
+          ? null
+          : (usage.insights_queue_events * 1.2) / 1e6
+        : undefined,
+    insights_aggregation_usd:
+      !service || service === "insights"
+        ? usage.insights_aggregation_runs == null
+          ? null
+          : (usage.insights_aggregation_runs +
+              (usage.insights_queue_batches ?? 0) * 0.3 +
+              (usage.insights_rollup_reads ?? 0) * 0.001) /
+            1e6
+        : undefined,
     theoretical_usd: usd,
     known_subtotal_usd: total,
     estimated_incremental_usd: null,

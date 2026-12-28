@@ -1,5 +1,6 @@
+import { clock, responseData, type Attempt } from "./observe.ts";
 import { z } from "zod";
-import { all, bytes, check, sql, type Context } from "./core.ts";
+import { all, check, sql, type Context } from "./core.ts";
 import { subject, type Inputs } from "./schema.ts";
 import { imagePart, liveImage } from "./visual.ts";
 import { count } from "./meter.ts";
@@ -27,23 +28,22 @@ type Candidate = {
 export function permutation(raw: string, n: number) {
   const { order } = z
     .strictObject({
-      order: z
-        .array(
-          z
-            .int()
-            .min(0)
-            .max(n - 1),
-        )
-        .length(n),
+      order: z.array(z.int()),
     })
     .parse(JSON.parse(raw));
-  check(new Set(order).size === n, "INVALID_ORDER");
+  check(
+    order.length === n &&
+      order.every((i) => i >= 0 && i < n) &&
+      new Set(order).size === n,
+    "INVALID_ORDER",
+  );
   return order;
 }
 export async function rerank(
   c: Context,
   x: Inputs["search_cards"],
   head: { id: string; revision: number }[],
+  a: Attempt,
   queryImage?: Awaited<ReturnType<typeof imagePart>>,
 ) {
   const e = c.env,
@@ -155,8 +155,10 @@ export async function rerank(
   const url = new URL(
     e.EMBEDDING_BASE_URL.replace(/\/$/, "") + "/chat/completions",
   );
-  check(url.protocol === "https:" && !signal.aborted);
+  check(url.protocol === "https:");
+  if (signal.aborted || a.done) throw Error("timeout");
   count(e, "rerank_calls");
+  a.start = clock();
   const res = await fetch(url, {
     method: "POST",
     redirect: "manual",
@@ -167,21 +169,25 @@ export async function rerank(
     },
     body: JSON.stringify(payload),
   });
-  check(res.ok, res.status === 429 ? "RATE_LIMIT" : "RERANK_HTTP");
-  const data = JSON.parse(
-    new TextDecoder().decode(await bytes(res.body, 64000)),
-  );
-  if (Number.isFinite(data.usage?.cost))
-    count(e, "rerank_nano_usd", Math.round(data.usage.cost * 1e9));
+  const data = await responseData(a, res, 64000);
+  if (a.done) throw Error("timeout");
   check(
     data.service_tier === cfg.tier &&
       data.provider === cfg.receipt &&
       data.model === cfg.model,
     "ROUTING_MISMATCH",
   );
+  check(Array.isArray(data.choices), "SCHEMA_ERROR");
   check(data.choices?.[0]?.finish_reason === "stop", "TRUNCATED");
+  const contentText = data.choices[0].message?.content;
+  check(
+    contentText != null &&
+      (typeof contentText !== "string" || contentText.trim().length > 0),
+    "EMPTY_OUTPUT",
+  );
+  check(typeof contentText === "string", "SCHEMA_ERROR");
   return {
-    order: permutation(data.choices[0].message.content, n),
+    order: permutation(contentText, n),
     tier: data.service_tier as string,
     provider: data.provider as string,
   };

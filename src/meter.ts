@@ -1,3 +1,4 @@
+import { aggregate, envelope, diagnostic } from "./rollup.ts";
 import { now, type Env } from "./core.ts";
 export type Counts = Record<string, number>;
 export type Meter = {
@@ -80,6 +81,15 @@ export async function flush(env: Env) {
   m.flushed = true;
   try {
     await Promise.allSettled(m.pending);
+    if (!Object.keys(m.counts).length) return;
+    if (env.TELEMETRY) {
+      await env.TELEMETRY.send(envelope(m.counts));
+      return;
+    }
+    if (Object.keys(m.counts).some((k) => k.includes(":"))) {
+      await aggregate(m.db, [envelope(m.counts)], Date.now(), false);
+      return;
+    }
     const at = now();
     add(m.counts, "insights_updates");
     const fields = Object.keys(m.counts).map((key) => {
@@ -104,6 +114,6 @@ export async function flush(env: Env) {
       .run();
     return result.meta;
   } catch {
-    console.warn("insights_flush_failed");
+    diagnostic("insights_flush_failed", 1);
   }
 }

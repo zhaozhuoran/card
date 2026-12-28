@@ -1,3 +1,4 @@
+import { aggregate, diagnostic } from "./rollup.ts";
 import { batcher } from "./embedding.ts";
 import { count, measured, flush } from "./meter.ts";
 import { collect } from "./collect.ts";
@@ -279,7 +280,11 @@ function scheduleDispatch(c: Context, ctx: ExecutionContext) {
 }
 export default {
   async fetch(req, env, ctx) {
-    const e = measured(env),
+    const e = measured(
+        env.EMBEDDING_REQUEST_CACHE === "true"
+          ? { ...env, embeddingCache: new Map() }
+          : env,
+      ),
       start = Date.now();
     const response = await handle(req, e, ctx);
     if (e.meter && response.status !== 401 && response.status !== 429) {
@@ -291,6 +296,27 @@ export default {
     return response;
   },
   async queue(batch, env) {
+    if (batch.queue === "card-telemetry") {
+      try {
+        const stats = await aggregate(
+          env.DB,
+          batch.messages.map((m) => m.body),
+        );
+        console.log(
+          JSON.stringify({ event: "telemetry_aggregation", ...stats }),
+        );
+        batch.ackAll();
+      } catch {
+        diagnostic("telemetry_aggregation_failed", batch.messages.length);
+        for (const m of batch.messages) {
+          if (m.attempts >= 4) {
+            diagnostic("telemetry_unconfirmed", 1);
+            m.ack();
+          } else m.retry({ delaySeconds: 10 });
+        }
+      }
+      return;
+    }
     env = { ...measured(env) };
     const c = await context(env, "system");
     const start = Date.now();
@@ -335,6 +361,20 @@ export default {
         env.meter.reporting = true;
         try {
           await collect(c, event.scheduledTime);
+          if (
+            new Date(event.scheduledTime).toISOString().slice(11, 16) ===
+            "00:15"
+          )
+            await env.DB.prepare(
+              "UPDATE insight_days SET receipts=NULL WHERE day<? AND receipts IS NOT NULL AND day>=?",
+            )
+              .bind(
+                new Date(event.scheduledTime).toISOString().slice(0, 10),
+                new Date(event.scheduledTime - 7 * 86400000)
+                  .toISOString()
+                  .slice(0, 10),
+              )
+              .run();
           const totals = env.meter.counts;
           for (const unit of ["rows_read", "rows_written"]) {
             const rows = totals["insights_" + unit];

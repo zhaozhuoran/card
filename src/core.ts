@@ -1,5 +1,6 @@
 export interface Env {
   INSIGHTS_ENABLED?: string;
+  TELEMETRY?: Queue<string>;
   INSIGHTS_DAILY_USD?: string;
   meter?: import("./meter.ts").Meter;
   DB: D1Database;
@@ -14,6 +15,8 @@ export interface Env {
   VISUAL_VERSION?: string;
   VISUAL_REPRESENTATION?: string;
   RERANK?: Partial<typeof import("./rerank.ts").defaults>;
+  EMBEDDING_REQUEST_CACHE?: string;
+  embeddingCache?: Map<string, { values: number[]; truncated: boolean }>;
   EMBEDDING_ROUTE?: string;
   EMBEDDING_TIMEOUT_MS?: string;
   embedBatch?: import("./embedding.ts").Batch;
