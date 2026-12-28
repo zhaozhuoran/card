@@ -78,6 +78,23 @@ export function release(query: Query, apply: () => void, publish: () => void) {
   }
 }
 if (import.meta.main) {
+  const { unstable_readConfig } = await import("wrangler");
+  const config = unstable_readConfig({ config: "wrangler.toml" });
+  const route = config.routes?.[0];
+  if (
+    !route ||
+    typeof route === "string" ||
+    !route.custom_domain ||
+    route.pattern.endsWith(".example.com") ||
+    config.d1_databases[0]?.database_id ===
+      "00000000-0000-0000-0000-000000000000" ||
+    config.vars?.MICROSOFT_REDIRECT_URI !==
+      "https://" + route.pattern + "/oauth/onedrive/callback" ||
+    String(config.vars?.EMBEDDING_BASE_URL).includes("provider.example.com")
+  )
+    throw Error(
+      "Configure the domain, D1, OAuth callback and provider in wrangler.toml",
+    );
   if (existsSync(".cloudflare/output"))
     throw Error(
       "Move legacy cf output outside .cloudflare/output before deployment",
@@ -111,10 +128,6 @@ if (import.meta.main) {
     () => cli(["d1", "migrations", "apply", "DB", "--remote", "--force"]),
     () => cli(["deploy", "--keep-vars"]),
   );
-  const { unstable_readConfig } = await import("wrangler");
-  const route = unstable_readConfig({ config: "wrangler.toml" }).routes?.[0];
-  if (!route || typeof route === "string" || !route.custom_domain)
-    throw Error("Missing production domain");
   for (let attempt = 0; ; attempt++) {
     const res = await fetch("https://" + route.pattern + "/health", {
       redirect: "error",

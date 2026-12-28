@@ -296,7 +296,7 @@ export default {
     return response;
   },
   async queue(batch, env) {
-    if (batch.queue === "card-telemetry") {
+    if (batch.queue === (env.TELEMETRY_QUEUE ?? "card-telemetry")) {
       try {
         const stats = await aggregate(
           env.DB,

@@ -14,7 +14,7 @@ import {
 } from "../src/embedding-config.ts";
 
 test("production bindings require runtime secrets and match provider and queues", () => {
-  const config = unstable_readConfig({ config: "wrangler.toml" });
+  const config = unstable_readConfig({ config: "wrangler.example.toml" });
   assert.equal(config.name, "knowledge-card");
   assert.equal(config.routes[0].pattern, "card.example.com");
   assert.equal(config.vars.EMBEDDING_MODEL, embeddingModel);
@@ -41,7 +41,7 @@ test("production bindings require runtime secrets and match provider and queues"
   assert.ok(!dueAt(config.vars.BACKUP_CRON, sunday));
   assert.equal(config.queues.consumers.length, 3);
   for (const consumer of config.queues.consumers) {
-    if (consumer.queue === "card-telemetry") {
+    if (consumer.queue === config.vars.TELEMETRY_QUEUE) {
       assert.equal(consumer.max_batch_size, 100);
       assert.equal(consumer.max_retries, 3);
       continue;

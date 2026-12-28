@@ -1,6 +1,7 @@
 export interface Env {
   INSIGHTS_ENABLED?: string;
   TELEMETRY?: Queue<string>;
+  TELEMETRY_QUEUE?: string;
   INSIGHTS_DAILY_USD?: string;
   meter?: import("./meter.ts").Meter;
   DB: D1Database;

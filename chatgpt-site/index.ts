@@ -1,5 +1,5 @@
 import contract from "./contract.json" with { type: "json" };
-type Bindings = { SITES_TOKEN?: string };
+type Bindings = { SITES_TOKEN?: string; CARD_API_ORIGIN?: string };
 type Call = {
   id?: number | string;
   method?: string;
@@ -60,7 +60,8 @@ export default {
         return reply({ tools: contract.tools });
       case "tools/call": {
         if (!owner) return fail("AUTHENTICATION_REQUIRED");
-        if (!env.SITES_TOKEN) return fail("BACKEND_NOT_CONFIGURED");
+        if (!env.SITES_TOKEN || !env.CARD_API_ORIGIN)
+          return fail("BACKEND_NOT_CONFIGURED");
         const name = call.params?.name;
         if (!contract.tools.some((t) => t.name === name))
           return fail("UNKNOWN_TOOL");
@@ -69,7 +70,13 @@ export default {
         if (typeof key !== "string" || !/^[-\w.:@]{1,128}$/.test(key))
           return fail("INVALID_REQUEST_ID");
         try {
-          const r = await fetch("https://card.example.com/v1/mcp", {
+          const backend = new URL(env.CARD_API_ORIGIN);
+          if (
+            backend.protocol !== "https:" ||
+            backend.origin !== env.CARD_API_ORIGIN
+          )
+            return fail("BACKEND_NOT_CONFIGURED");
+          const r = await fetch(backend.origin + "/v1/mcp", {
             method: "POST",
             headers: {
               "Content-Type": "application/json",

@@ -5,4 +5,4 @@ ONEDRIVE_TOKEN_ENCRYPTION_KEY=
 EMBEDDING_API_KEY=
 OWNER_ALLOWLIST=
 MICROSOFT_CLIENT_ID=
-MICROSOFT_REDIRECT_URI=http://localhost:8787/oauth/onedrive/callback
+MICROSOFT_REDIRECT_URI=https://card.example.com/oauth/onedrive/callback

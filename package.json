@@ -5,7 +5,7 @@
   "scripts": {
     "check": "tsc --noEmit && tsc -p tsconfig.scripts.json && node scripts/contract.ts --check",
     "test": "node --test test/*.test.ts",
-    "build": "wrangler deploy --dry-run --config wrangler.toml --outdir dist/worker",
+    "build": "wrangler deploy --dry-run --config wrangler.example.toml --outdir dist/worker",
     "format": "prettier --write src test scripts chatgpt-site/*.ts chatgpt-site/*.mjs",
     "build:production": "npm run build",
     "build:site": "cd chatgpt-site && node build.mjs",
@@ -24,5 +24,7 @@
   },
   "dependencies": {
     "zod": "^4.6.7"
-  }
+  },
+  "license": "AGPL-3.0-only",
+  "author": "Yearcakes Studios"
 }

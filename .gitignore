@@ -8,3 +8,11 @@ node_modules/
 dist/
 *.log
 *.cpuprofile
+wrangler.toml
+wrangler.*.toml
+!wrangler.example.toml
+*.pem
+*.key
+*.sqlite*
+*.db
+*.sql.gz

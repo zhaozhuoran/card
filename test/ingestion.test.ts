@@ -44,7 +44,7 @@ test("Site forwards a resolved file object intact and keeps signed URLs out of e
         },
       }),
     }),
-    { SITES_TOKEN: "secret" },
+    { SITES_TOKEN: "secret", CARD_API_ORIGIN: "https://api.example.org" },
   );
   const result = await response.text();
   assert.match(result, /UNTRUSTED_SOURCE.*probe/);

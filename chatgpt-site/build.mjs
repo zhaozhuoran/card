@@ -1,8 +1,11 @@
 import { stripTypeScriptTypes } from "node:module";
-import { mkdirSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 for (const dir of ["dist/server", "dist/.openai"])
   mkdirSync(dir, { recursive: true });
-copyFileSync(".openai/hosting.json", "dist/.openai/hosting.json");
+const hosting = JSON.parse(readFileSync(".openai/hosting.json", "utf8"));
+if (process.env.CARD_SITE_PROJECT_ID)
+  hosting.project_id = process.env.CARD_SITE_PROJECT_ID;
+writeFileSync("dist/.openai/hosting.json", JSON.stringify(hosting));
 const contract = JSON.parse(readFileSync("contract.json", "utf8"));
 const source = stripTypeScriptTypes(readFileSync("index.ts", "utf8")).replace(
   /^import contract .*$/m,

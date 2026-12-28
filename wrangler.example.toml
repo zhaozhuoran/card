@@ -1,4 +1,4 @@
-# Production candidate. Provision both 1536-dimensional cosine indexes before release.
+# Copy to wrangler.toml and configure your own resources before deploying.
 name = "knowledge-card"
 main = "src/index.ts"
 compatibility_date = "2026-12-24"
@@ -22,10 +22,11 @@ enabled = false
 crons = ["*/5 * * * *"]
 
 [vars]
+TELEMETRY_QUEUE = "card-telemetry"
 INSIGHTS_ENABLED = "true"
 INSIGHTS_DAILY_USD = "1"
 MICROSOFT_REDIRECT_URI = "https://card.example.com/oauth/onedrive/callback"
-ONEDRIVE_ROOT_PATH = "/示例/Card"
+ONEDRIVE_ROOT_PATH = "/Card"
 EMBEDDING_BASE_URL = "https://provider.example.com/v1"
 EMBEDDING_MODEL = "google/gemini-embedding-2"
 EMBEDDING_DIMENSIONS = "1536"
